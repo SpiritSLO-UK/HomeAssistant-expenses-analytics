@@ -73,10 +73,14 @@ equal to the tag (minus the leading `v`) - Supervisor pulls `image:version`, so 
 
 ### 3. Open it + check ingress SSO
 
-- Click **Open Web UI**. You should land in the app with **no login** - you're signed
-  in as your Home Assistant user (ingress SSO), and the **first** user to open it is
-  the **owner**. Confirm under **Settings → Users** that you show as **owner /
-  approved**.
+- On a fresh install, open the Finance ingress panel as a regular Home Assistant
+  user. It should ask a Home Assistant administrator to complete setup.
+- Open **Open Web UI** as a Home Assistant administrator. Ingress signs you in
+  automatically. Confirm under **System → Users & access** that you show as
+  **owner / approved**.
+- Reopen Finance as the regular user and confirm it shows **Awaiting approval**.
+  Approve them as a **member** from the Finance owner account. Reopen Finance as
+  the member and check that the dashboard loads.
 - **Sidebar panel:** to pin a **Finance** entry to HA's left menu, enable
   **"Show in sidebar"** on the add-on's **Info** tab, then **restart the add-on and
   refresh** the HA page. (A fresh ingress add-on doesn't show there until you do this.)

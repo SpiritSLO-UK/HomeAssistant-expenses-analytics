@@ -378,8 +378,9 @@ old single-user behaviour is unchanged. An upgraded install's pre-existing
 single-user row (null `external_id`) is **adopted** as the local owner rather than
 duplicated.
 
-- **Bootstrap rule:** the first user ever seen → `owner` + `approved`. Everyone
-  after → `member` + `pending` (no access until the owner approves - #126).
+- **Initial owner:** the first user in standalone mode, or the first verified
+  Home Assistant administrator in ingress mode, becomes `owner` + `approved`.
+  Subsequent users start as `member` + `pending` until the owner approves them.
 - **Roles** (`models/user.py`): `owner` (admin), `member` (read/write), `viewer`,
   `child` (read-only). `WRITE_ROLES = {owner, member}`, `ADMIN_ROLES = {owner}`.
 - **Enforcement** is a single `_auth_guard` middleware in `main.py` (runs after
@@ -388,7 +389,7 @@ duplicated.
   `/users/me`) returns **403** if the account isn't `approved`, and **403
   read-only** if a non-`WRITE_ROLES` user issues a non-GET. Per-route admin
   actions additionally use the `require_owner` dependency.
-- **API** `routes_users`: `GET /users/me` (always reachable), `GET /users`
+- **API** `routes_users`: `GET /users/me` (available to pending users after setup), `GET /users`
   (owner), `PATCH /users/{id}`, `POST /users/{id}/approve`, `DELETE /users/{id}`.
   Guard (#74): can't demote/disable/delete the **last active owner**; the role is
   always read from the stored row, never trusted from the client.
