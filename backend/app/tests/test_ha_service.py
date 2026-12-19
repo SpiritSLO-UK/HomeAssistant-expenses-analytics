@@ -5,8 +5,11 @@ unit normalisation (Wh-vs-kWh). No real HA is touched — every test injects an
 
 from __future__ import annotations
 
+import asyncio
+import json
 import threading
 import time
+from contextlib import asynccontextmanager
 
 import httpx
 import pytest
@@ -41,6 +44,41 @@ def test_noop_without_token(monkeypatch):
     monkeypatch.delenv("SUPERVISOR_TOKEN", raising=False)
     assert ha_service.available() is False
     assert ha_service.read_states(["sensor.solar"]) == {}
+
+
+@pytest.mark.parametrize(
+    ("account", "expected"),
+    [
+        ({"is_active": True, "is_owner": True}, True),
+        ({"is_active": True, "group_ids": ["system-admin"]}, True),
+        ({"is_active": False, "group_ids": ["system-admin"]}, False),
+        ({"is_active": True, "group_ids": ["system-users"]}, False),
+    ],
+)
+def test_initial_owner_role_is_read_from_core(monkeypatch, account, expected):
+    result = {"id": 1, "type": "result", "success": True, "result": [{"id": "ha-user", **account}]}
+    replies = iter([{"type": "auth_required"}, {"type": "auth_ok"}, result])
+    sent = []
+
+    class CoreWebSocket:
+        async def recv(self):
+            return json.dumps(next(replies))
+
+        async def send(self, message):
+            sent.append(json.loads(message))
+
+    @asynccontextmanager
+    async def connect(url, **_kwargs):
+        assert url == "ws://supervisor/core/websocket"
+        yield CoreWebSocket()
+
+    monkeypatch.setattr(ha_service, "connect", connect)
+
+    assert asyncio.run(ha_service.is_admin("ha-user")) is expected
+    assert sent == [
+        {"type": "auth", "access_token": "test-token"},
+        {"id": 1, "type": "config/auth/list"},
+    ]
 
 
 def test_empty_ids_returns_empty():

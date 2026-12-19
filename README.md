@@ -27,7 +27,7 @@ heading: [**ROADMAP.md**](ROADMAP.md).
 This is the **v1.0.2** release. The recommended way to run it is **on Home Assistant**
 as an add-on: it installs from a **prebuilt image** (no on-device build - a quick pull,
 even on a Raspberry Pi), shows up as an **ingress sidebar panel**, signs you in
-automatically with your Home Assistant identity (the first user becomes the owner), and
+automatically with your Home Assistant identity (an HA admin sets up the first owner), and
 can publish finance sensors over **MQTT** plus net an **energy-cost offset**.
 
 [![Add repository to your Home Assistant.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FSpiritSLO-UK%2FHomeAssistant-expenses-analytics)
@@ -220,8 +220,8 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   CAD, CHF, HKD, SGD, BRL, CZK, DKK, HUF, IDR, ILS, INR, ISK, KRW, MXN, MYR,
   NOK, NZD, PHP, PLN, RON, SEK, THB, TRY, ZAR), and a transaction may be in any
   currency at all.
-- **Multi-user & roles** - identity comes from Home Assistant (the first person
-  becomes the **owner/administrator**); anyone new appears **pending** and has no
+- **Multi-user & roles** - identity comes from Home Assistant. An HA administrator
+  sets up the first **owner**. Subsequent users appear **pending** and have no
   access until the owner approves them. Roles are *owner* (admin), *member*
   (read/write), *viewer* (read-only), and *child* (allowance-only). Read-only
   roles can't change anything, and the last owner can't be removed. (Standalone,

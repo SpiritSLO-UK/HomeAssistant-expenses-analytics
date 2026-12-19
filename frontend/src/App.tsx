@@ -150,7 +150,7 @@ function resolveGate(
   me: UseQueryResult<Me>,
 ): ReactNode | null {
   if (status.isError) {
-    return <AppError onRetry={() => { status.refetch(); }} />;
+    return <AppError error={status.error} onRetry={() => { status.refetch(); }} />;
   }
   if (!status.data) {
     return <AppLoading />;
@@ -160,7 +160,7 @@ function resolveGate(
   }
   // Unlocked → `me` is enabled; wait for it before choosing owner/child/gate.
   if (me.isError) {
-    return <AppError onRetry={() => { me.refetch(); }} />;
+    return <AppError error={me.error} onRetry={() => { me.refetch(); }} />;
   }
   if (!me.data) {
     return <AppLoading />;
@@ -200,14 +200,16 @@ function AppLoading() {
 
 // Recoverable error state when the initial status/identity load fails, rather
 // than leaving the user on a blank hang (FE-App item 4).
-function AppError({ onRetry }: Readonly<{ onRetry: () => void }>) {
+function AppError({ error, onRetry }: Readonly<{ error: unknown; onRetry: () => void }>) {
+  const detail = error instanceof ApiError ? error.body?.detail : undefined;
+  const message = typeof detail === "string"
+    ? detail
+    : "Something went wrong reaching the server. Check your connection and try again.";
   return (
     <div className="unlock">
       <div className="unlock__card">
         <h1>⚠️ Couldn't load</h1>
-        <p className="muted">
-          Something went wrong reaching the server. Check your connection and try again.
-        </p>
+        <p className="muted">{message}</p>
         <button className="btn" type="button" onClick={onRetry}>Retry</button>
       </div>
     </div>
