@@ -23,7 +23,8 @@ Home Assistant backups), and pulls a prebuilt image so install is a quick downlo
 - **Multi-currency** - amounts kept in their original currency; one base currency
   for display, with manual or online FX rates.
 - **Multi-user household** - owner/member/viewer/child roles, shared vs private
-  accounts, per-member views; the first person to open the add-on becomes the owner.
+  accounts and per-member views. A Home Assistant administrator sets up the first
+  Finance owner. The Finance owner can then approve other Home Assistant users.
 - **Home Assistant sensors (MQTT)** - spend/income/net, review count, per-budget
   progress, per-project totals and more, via MQTT discovery (off by default). The
   broker is auto-discovered from the Supervisor - no credentials to type.

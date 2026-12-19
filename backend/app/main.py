@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from sqlalchemy.orm import Session
 
 # Import models so every table is registered on Base.metadata.
 import app.models  # noqa: F401
@@ -248,6 +249,25 @@ def _access_denied(request: Request, path: str) -> JSONResponse | None:
     return None
 
 
+async def _resolve_request_user(db: Session, request: Request) -> app.models.User:
+    from app.services import auth_service, ha_service
+
+    try:
+        return auth_service.resolve_current_user(db, request)
+    except auth_service.HomeAssistantOwnerRequired as exc:
+        # Return the read connection to the pool during the Core lookup. Resolve
+        # again after it completes because another admin may have set up Finance.
+        db.rollback()
+        if exc.external_id == auth_service.LOCAL_EXTERNAL_ID:
+            raise
+        admin = await ha_service.is_admin(exc.external_id)
+        if admin is None:
+            raise HTTPException(503, "Could not verify your Home Assistant role. Please try again.") from exc
+        if not admin:
+            raise
+        return auth_service.resolve_current_user(db, request, verified_ha_admin=exc.external_id)
+
+
 @app.middleware("http")
 async def _auth_guard(request: Request, call_next):
     """Resolve the current user (HA ingress identity → User) and enforce access
@@ -266,7 +286,10 @@ async def _auth_guard(request: Request, call_next):
     from app.services import auth_service, mfa_service
 
     with dbsession.SessionLocal() as db:
-        user = auth_service.resolve_current_user(db, request)
+        try:
+            user = await _resolve_request_user(db, request)
+        except HTTPException as exc:
+            return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail})
         # Only commit when the guard actually changed something (new user, a
         # throttled last_seen refresh, or an external-id/display update). Most GETs
         # leave the session clean and shouldn't pay for a write (CR-FEAT-4).

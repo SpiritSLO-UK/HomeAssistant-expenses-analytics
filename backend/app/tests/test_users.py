@@ -7,6 +7,10 @@ which is why the rest of the test suite is unaffected.
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
+from app.services import ha_service
+
 
 def _hdr(uid: str, name: str | None = None) -> dict[str, str]:
     return {"X-Remote-User-Id": uid, "X-Remote-User-Display-Name": name or uid}
@@ -18,6 +22,28 @@ def test_default_request_is_local_owner(client):
     assert me["status"] == "approved"
     assert me["is_admin"] is True
     assert me["can_write"] is True
+
+
+def test_ingress_requires_an_ha_admin_only_for_initial_owner(client, monkeypatch):
+    monkeypatch.setenv("SUPERVISOR_TOKEN", "test-token")
+    verify_admin = AsyncMock(side_effect=[False, None, True])
+    monkeypatch.setattr(ha_service, "is_admin", verify_admin)
+    owner = _hdr("ha-owner")
+    member = _hdr("ha-member")
+
+    assert client.get("/api/users/me").status_code == 403
+    assert client.get("/api/security/status", headers=member).status_code == 403
+    assert client.get("/api/users/me", headers=owner).status_code == 503
+
+    first = client.get("/api/users/me", headers=owner).json()
+    assert (first["role"], first["status"]) == ("owner", "approved")
+
+    pending = client.get("/api/users/me", headers=member).json()
+    assert (pending["role"], pending["status"]) == ("member", "pending")
+    assert client.get("/api/transactions", headers=member).status_code == 403
+    assert client.post(f"/api/users/{pending['id']}/approve", headers=owner).status_code == 200
+    assert client.get("/api/transactions", headers=member).status_code == 200
+    assert verify_admin.await_count == 3
 
 
 def test_second_user_appears_pending_and_is_blocked(client):

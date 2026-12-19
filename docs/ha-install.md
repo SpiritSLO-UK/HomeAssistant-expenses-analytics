@@ -59,9 +59,10 @@ Click **Open Web UI**. To also get a **Finance** entry in Home Assistant's
 app loads through ingress, so:
 
 - **Single sign-on** - you're signed in as your Home Assistant user automatically;
-  no separate login. The **first** person to open the add-on becomes the **owner**
-  (full admin). Anyone who opens it afterwards starts as a **pending member** with
-  no data access until the owner approves them under **Users**.
+  no separate login. Open the add-on first as a **Home Assistant administrator**
+  to create the initial Finance **owner**. Anyone who opens it afterwards starts
+  as a **pending member** until the owner approves them under **Users**. They can
+  then use Finance with their assigned role.
 - Everything is served under the ingress path; no port to expose.
 
 ## 5. MQTT sensors (optional)
@@ -81,8 +82,9 @@ in the app under **Settings → Energy** - pick a data source (`Home Assistant A
 to read named HA entities, or `MQTT` to read topics), set your tariff (or let it
 derive the unit price from your Home utility-meter readings), and choose which spend
 category is your energy bill. Reading HA entities requires the add-on's
-`homeassistant_api` permission (shown at install) and is **read-only**, used only
-for the entities you name and only when this feature is turned on.
+`homeassistant_api` permission (shown at install). When this feature is on, Finance
+reads the entities you name. The same permission lets Finance check the first
+owner's Home Assistant role during setup.
 
 ## Storage, backups and isolation
 

@@ -16,6 +16,7 @@ startup: services
 boot: auto
 ingress: true
 ingress_port: 8099
+panel_admin: false
 panel_icon: mdi:cash-multiple
 panel_title: Finance
 # We build on plain python:3.12-slim (no s6-overlay), so let Docker's init (tini)
@@ -27,10 +28,9 @@ init: true
 # /data is persistent and included in Home Assistant backups.
 host_network: false
 hassio_api: false
-# Read-only access to the Home Assistant Core API — used ONLY by the optional
-# energy-cost offset when its source is "ha_api", to read the specific energy
-# entities the user names (never writes, never enumerates). The Supervisor injects
-# SUPERVISOR_TOKEN; ha_service is the only caller. Off-feature, this is unused.
+# Read-only use of the Home Assistant Core API: verify the initial Finance owner
+# is an HA administrator, and read the named energy entities when HA API is selected.
+# The Supervisor injects SUPERVISOR_TOKEN.
 homeassistant_api: true
 auth_api: false
 # To enable the bundled AppArmor profile, copy apparmor.txt.example to

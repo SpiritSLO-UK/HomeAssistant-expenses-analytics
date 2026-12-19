@@ -34,8 +34,9 @@ you prefer that visibility over isolation, set `database_path` back to
 1. **Add-on container isolation.** The app runs in its own container; `/data`
    is a private volume.
 2. **No shared mappings.** `addon/config.yaml` maps no host folders. Network is
-   ingress-only (`host_network: false`); the supervisor/HA/auth APIs are
-   disabled (`hassio_api`, `homeassistant_api`, `auth_api` = false).
+   ingress-only (`host_network: false`). Finance uses the Home Assistant API to
+   check the first owner's role and to read the energy entities you configure.
+   `hassio_api` and `auth_api` are disabled.
 3. **File permissions.** `run.sh` sets the data directory to `700` and the
    database file to `600` (owner-only) on startup.
 4. **AppArmor (optional).** `addon/apparmor.txt.example` confines the add-on to
@@ -104,8 +105,9 @@ behave exactly as before.
   A single `_auth_guard` middleware enforces: pending/disabled → 403, read-only
   roles → only safe (GET) methods, and user-management endpoints additionally
   require the `owner` role.
-- **New-user approval.** The first user ever seen becomes the owner; everyone
-  after appears **pending** with no data access until the owner approves them.
+- **New-user approval.** On Home Assistant, only an HA administrator can create
+  the initial Finance owner. Finance verifies the role through the local Core
+  API. Subsequent users appear **pending** until the Finance owner approves them.
 - **Last-owner guard.** The household's last active owner can't be demoted,
   disabled or deleted (you can never lock yourself out of administration).
 - **Optional MFA (TOTP).** Per user, off by default. When on, a 6-digit code is

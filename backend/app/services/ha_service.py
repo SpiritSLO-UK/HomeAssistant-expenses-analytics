@@ -1,11 +1,8 @@
-"""Read Home Assistant entity states via the Supervisor core-API proxy.
+"""Read Home Assistant user roles and entity states via the Supervisor Core API.
 
-Used only by the energy-cost offset (``energy_source == "ha_api"``). It is
-**read-only and opt-in**: it needs the add-on's ``homeassistant_api: true`` grant
-(the Supervisor then injects ``SUPERVISOR_TOKEN``) and only ever reads the
-specific entity ids the user names — never writes, never enumerates. Best-effort:
-returns ``{}`` when the token/feature is absent (standalone, or the HA API isn't
-granted), so the feature degrades cleanly instead of erroring.
+The add-on makes read-only requests to verify the initial Finance owner and, when
+the energy-cost offset opts in to ``ha_api``, to read the named energy entities.
+Both paths use the same ``homeassistant_api`` grant and ``SUPERVISOR_TOKEN``.
 
 Entities are fetched **concurrently** (bounded thread pool) so N entities take
 ~one timeout rather than N×, and each fetch gets a small bounded retry so a
@@ -17,12 +14,16 @@ to the expected energy unit (``kWh``) using each entity's
 
 from __future__ import annotations
 
+import asyncio
+import json
 import os
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from decimal import Decimal
 
 import httpx
+from websockets.asyncio.client import connect
+from websockets.exceptions import WebSocketException
 
 from app.logging import get_logger
 
@@ -31,6 +32,7 @@ logger = get_logger("app.ha")
 # The Supervisor proxies the Home Assistant Core REST API at this host when the
 # add-on declares `homeassistant_api: true`.
 SUPERVISOR_CORE_API = "http://supervisor/core/api"
+SUPERVISOR_CORE_WS = "ws://supervisor/core/websocket"
 
 # Concurrency + transient-retry tuning. Backoff is intentionally tiny; tests set
 # ``_RETRY_BACKOFF = 0`` (or monkeypatch ``time.sleep``) to stay fast.
@@ -55,6 +57,39 @@ def _token() -> str | None:
 def available() -> bool:
     """True when running under the Supervisor with the HA API granted."""
     return _token() is not None
+
+
+async def is_admin(user_id: str) -> bool | None:
+    """Verify an ingress user's HA admin role during owner setup. None means unavailable."""
+    token = _token()
+    if token is None:
+        return None
+
+    # Older Supervisors forward the ingress user ID but lack trusted group headers.
+    # Resolve the role over the same local Core proxy used for entity reads.
+    try:
+        async with asyncio.timeout(5), connect(SUPERVISOR_CORE_WS, proxy=None, close_timeout=1) as ws:
+            if json.loads(await ws.recv()).get("type") != "auth_required":
+                return None
+            await ws.send(json.dumps({"type": "auth", "access_token": token}))
+            if json.loads(await ws.recv()).get("type") != "auth_ok":
+                return None
+            await ws.send(json.dumps({"id": 1, "type": "config/auth/list"}))
+            reply = json.loads(await ws.recv())
+    except (OSError, AttributeError, ValueError, WebSocketException):
+        logger.warning("Could not verify the initial Finance owner's Home Assistant role")
+        return None
+
+    match reply:
+        case {"id": 1, "type": "result", "success": True, "result": list(users)}:
+            for user in users:
+                match user:
+                    case {"id": candidate, "is_active": True} if candidate == user_id:
+                        groups = user.get("group_ids")
+                        return user.get("is_owner") is True or (isinstance(groups, list) and "system-admin" in groups)
+            return False
+        case _:
+            return None
 
 
 def _normalise(value: float, unit: str | None, expected_unit: str) -> float:
