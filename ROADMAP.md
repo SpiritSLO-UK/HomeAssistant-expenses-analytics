@@ -55,6 +55,13 @@ The larger bets that define where the app goes next. The thesis: today the app
 the future**, natively in your home.
 
 ### Net worth and liabilities
+
+- **Cash and bank balances** ([#571](https://github.com/SpiritSLO-UK/HomeAssistant-expenses-analytics/issues/571)). Set
+  opening balances for bank accounts and cash wallets. Derive running balances
+  from recorded and imported transactions so purchases reduce the paying
+  account's balance. Record ATM withdrawals and bank-to-bank moves as linked
+  transfers that update both accounts and leave total wealth unchanged.
+
 Assets are tracked, but debt isn't yet. Add loan / mortgage / credit-card /
 finance account types with balances, APR and terms - then a single **Net Worth**
 view and over-time chart (assets minus liabilities), a debt payoff planner
