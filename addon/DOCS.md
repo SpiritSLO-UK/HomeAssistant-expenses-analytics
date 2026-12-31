@@ -75,9 +75,13 @@ energy-bill spend) is configured **in-app** at **Settings → Energy**, not here
 The add-on is **ingress-only** - it maps no host port (`host_network: false`) and
 is reached through Home Assistant, which authenticates you and injects your
 identity. **Open Web UI** from the add-on's Info tab, or enable **"Show in
-sidebar"** to pin a **Finance** panel to Home Assistant's left menu. The first
-person to open it becomes the **owner**; anyone new appears **pending** until the
-owner approves them.
+sidebar"** to pin a **Finance** panel to Home Assistant's left menu.
+
+Any signed-in Home Assistant user can open the panel, and the sidebar entry shows
+for every user; they don't need to be a Home Assistant administrator. The first
+person to open it becomes the **owner**, so open it yourself before you turn on
+"Show in sidebar". Anyone new appears **pending** and sees nothing until the owner
+approves them.
 
 ## Updating
 

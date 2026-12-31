@@ -104,7 +104,9 @@ behave exactly as before.
   A single `_auth_guard` middleware enforces: pending/disabled → 403, read-only
   roles → only safe (GET) methods, and user-management endpoints additionally
   require the `owner` role.
-- **New-user approval.** The first user ever seen becomes the owner; everyone
+- **New-user approval.** Any signed-in Home Assistant user can open the panel
+  (`panel_admin: false`), not only HA administrators, so this approval step is
+  what decides access. The first user ever seen becomes the owner; everyone
   after appears **pending** with no data access until the owner approves them.
 - **Last-owner guard.** The household's last active owner can't be demoted,
   disabled or deleted (you can never lock yourself out of administration).

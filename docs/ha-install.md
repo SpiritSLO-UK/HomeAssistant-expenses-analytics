@@ -60,8 +60,11 @@ app loads through ingress, so:
 
 - **Single sign-on** - you're signed in as your Home Assistant user automatically;
   no separate login. The **first** person to open the add-on becomes the **owner**
-  (full admin). Anyone who opens it afterwards starts as a **pending member** with
-  no data access until the owner approves them under **Users**.
+  (full admin), so open it yourself before you turn on "Show in sidebar".
+- **Who can open it** - any signed-in Home Assistant user, not only HA
+  administrators, and the sidebar entry shows for everyone. Anyone who opens it
+  after the owner starts as a **pending member** and sees nothing until the owner
+  approves them under **Users**.
 - Everything is served under the ingress path; no port to expose.
 
 ## 5. MQTT sensors (optional)

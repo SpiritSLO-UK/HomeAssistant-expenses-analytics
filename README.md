@@ -220,9 +220,11 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   CAD, CHF, HKD, SGD, BRL, CZK, DKK, HUF, IDR, ILS, INR, ISK, KRW, MXN, MYR,
   NOK, NZD, PHP, PLN, RON, SEK, THB, TRY, ZAR), and a transaction may be in any
   currency at all.
-- **Multi-user & roles** - identity comes from Home Assistant (the first person
-  becomes the **owner/administrator**); anyone new appears **pending** and has no
-  access until the owner approves them. Roles are *owner* (admin), *member*
+- **Multi-user & roles** - identity comes from Home Assistant, and any signed-in
+  HA user can open the panel (they don't need to be an HA administrator). The
+  first person to open it becomes the **owner/administrator**, so open it yourself
+  first; anyone new appears **pending** and sees nothing until the owner approves
+  them. Roles are *owner* (admin), *member*
   (read/write), *viewer* (read-only), and *child* (allowance-only). Read-only
   roles can't change anything, and the last owner can't be removed. (Standalone,
   with no HA in front, it runs single-user exactly as before.) The **general

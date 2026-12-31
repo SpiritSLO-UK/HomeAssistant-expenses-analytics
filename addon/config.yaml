@@ -16,6 +16,10 @@ startup: services
 boot: auto
 ingress: true
 ingress_port: 8099
+# Let every signed-in Home Assistant user open the panel (HA's default is admins
+# only). HA admin rights aren't needed: the app's own approval and roles decide
+# access, and a new user sees nothing until the owner approves them (#572).
+panel_admin: false
 panel_icon: mdi:cash-multiple
 panel_title: Finance
 # We build on plain python:3.12-slim (no s6-overlay), so let Docker's init (tini)
