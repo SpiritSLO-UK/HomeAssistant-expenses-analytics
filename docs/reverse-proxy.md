@@ -38,7 +38,8 @@ impersonate a user. When you put a proxy in front to expose the app, do **one** 
   does not forward client identity headers; if you write your own nginx/Traefik
   config, clear them explicitly - e.g. in nginx add
   `proxy_set_header X-Remote-User-Id ""; proxy_set_header X-Remote-User-Name "";
-  proxy_set_header X-Remote-User-Display-Name "";` to the `location` block below.
+  proxy_set_header X-Remote-User-Display-Name ""; proxy_set_header X-Remote-User-Groups "";`
+  to the `location` block below.
 - **Or turn header trust off** - set `HAFI_TRUST_PROXY_HEADERS=false` (default
   `true`; CR-SEC-4 / #370) so the app ignores all `X-Remote-User-*` headers and
   resolves every request to the single `local` owner. This is the right switch

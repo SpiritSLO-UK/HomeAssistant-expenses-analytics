@@ -378,8 +378,10 @@ old single-user behaviour is unchanged. An upgraded install's pre-existing
 single-user row (null `external_id`) is **adopted** as the local owner rather than
 duplicated.
 
-- **Bootstrap rule:** the first user ever seen → `owner` + `approved`. Everyone
-  after → `member` + `pending` (no access until the owner approves - #126).
+- **Bootstrap rule:** the first user ever seen → `owner` + `approved`. When
+  Supervisor sends `X-Remote-User-Groups`, it's instead the first HA admin
+  (`system-admin`) seen while there's no approved owner (#572). Everyone else →
+  `member` + `pending` (no access until the owner approves - #126).
 - **Roles** (`models/user.py`): `owner` (admin), `member` (read/write), `viewer`,
   `child` (read-only). `WRITE_ROLES = {owner, member}`, `ADMIN_ROLES = {owner}`.
 - **Enforcement** is a single `_auth_guard` middleware in `main.py` (runs after

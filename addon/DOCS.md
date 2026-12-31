@@ -23,7 +23,8 @@ Home Assistant backups), and pulls a prebuilt image so install is a quick downlo
 - **Multi-currency** - amounts kept in their original currency; one base currency
   for display, with manual or online FX rates.
 - **Multi-user household** - owner/member/viewer/child roles, shared vs private
-  accounts, per-member views; the first person to open the add-on becomes the owner.
+  accounts, per-member views; the first HA administrator to open the add-on becomes
+  the owner.
 - **Home Assistant sensors (MQTT)** - spend/income/net, review count, per-budget
   progress, per-project totals and more, via MQTT discovery (off by default). The
   broker is auto-discovered from the Supervisor - no credentials to type.
@@ -79,9 +80,10 @@ sidebar"** to pin a **Finance** panel to Home Assistant's left menu.
 
 Any signed-in Home Assistant user can open the panel, and the sidebar entry shows
 for every user; they don't need to be a Home Assistant administrator. The first
-person to open it becomes the **owner**, so open it yourself before you turn on
-"Show in sidebar". Anyone new appears **pending** and sees nothing until the owner
-approves them.
+Home Assistant administrator to open it becomes the **owner**. Anyone else appears
+**pending** and sees nothing until the owner approves them. On a Supervisor older
+than 2026.10.4 the first person to open it becomes the owner, whoever they are, so
+open it yourself before you turn on "Show in sidebar".
 
 ## Updating
 
