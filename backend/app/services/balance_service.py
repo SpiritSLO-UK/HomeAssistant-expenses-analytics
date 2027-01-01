@@ -27,13 +27,18 @@ disagrees wins, and the gap from "previous snapshot + transactions" is shown on 
 as an unexplained difference, worked out on read so adding the missing
 transaction clears it. A second snapshot on a date that already has one files a
 Review Queue item; the user keeps one, or deletes one by hand, to resolve it.
+
+A retention purge permanently deletes old transactions, so it first writes a
+"carried forward" snapshot wherever deleted rows count (``carry_forward``), and
+balances read the same afterwards. Snapshots on or before a carry-forward have no
+difference, since the transactions behind it are gone.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from sqlalchemy import func, select
@@ -48,6 +53,7 @@ TWO_DP = Decimal("0.01")
 # so the item names no amount and no account; the balances panel it leads to
 # applies the usual visibility check.
 SAME_DATE_REASON = "same_date_balances"
+CARRIED_FORWARD_NOTE = "Carried forward before a retention purge"
 
 
 @dataclass(frozen=True)
@@ -164,18 +170,20 @@ def snapshots(db: Session, account: Account) -> list[tuple[SavingsBalance, Decim
     """The account's snapshots, oldest first (the one entered last comes last on a
     shared date), each with its unexplained difference: its balance minus the
     previous snapshot plus the counted transactions between them. The first, the
-    starting balance, has none."""
+    starting balance, has none, and neither does anything on or before the latest
+    carried-forward snapshot, because a purge removed the transactions behind it."""
     rows = db.scalars(
         select(SavingsBalance)
         .where(SavingsBalance.account_id == account.id)
         .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
     ).all()
+    purged_to = max((r.as_of_date for r in rows if r.note == CARRIED_FORWARD_NOTE), default=None)
     base = settings_service.get_base_currency(db)
     out: list[tuple[SavingsBalance, Decimal | None]] = []
     previous: SavingsBalance | None = None
     for row in rows:
         difference = None
-        if previous is not None:
+        if previous is not None and (purged_to is None or row.as_of_date > purged_to):
             moved = _movement(db, account, base, previous.as_of_date, row.as_of_date)
             difference = (Decimal(row.balance) - Decimal(previous.balance) - moved.total).quantize(TWO_DP)
         out.append((row, difference))
@@ -250,3 +258,42 @@ def keep_snapshot(db: Session, snapshot: SavingsBalance) -> int:
     )
     db.commit()
     return len(others)
+
+
+def carry_forward(db: Session, before: date) -> int:
+    """Before a purge deletes every transaction dated before ``before``, write a
+    snapshot at the end of the previous day for each account where deleted rows
+    count (dated after its starting balance), so balances, and the differences on
+    checks after the cutoff, read the same afterwards. Returns how many were
+    written; the caller commits, together with the purge."""
+    day = before - timedelta(days=1)
+    accounts = {
+        a.id: a for a in db.scalars(select(Account).where(Account.account_type.in_(BALANCE_TYPES))).all()
+    }
+    starts = dict(
+        db.execute(
+            select(SavingsBalance.account_id, func.min(SavingsBalance.as_of_date))
+            .where(SavingsBalance.account_id.in_(list(accounts)))
+            .group_by(SavingsBalance.account_id)
+        ).all()
+    )
+    base = settings_service.get_base_currency(db)
+    written = 0
+    for account_id, anchor in _anchors(db, list(accounts), day).items():
+        if anchor.as_of_date == day:  # already a snapshot at the cutoff
+            continue
+        if _movement(db, accounts[account_id], base, starts[account_id], day).last_date is None:
+            continue  # the purge deletes nothing that counts here
+        moved = _movement(db, accounts[account_id], base, anchor.as_of_date, day)
+        db.add(
+            SavingsBalance(
+                account_id=account_id,
+                as_of_date=day,
+                balance=(Decimal(anchor.balance) + moved.total).quantize(TWO_DP),
+                currency=accounts[account_id].currency,
+                note=CARRIED_FORWARD_NOTE,
+            )
+        )
+        written += 1
+    db.flush()
+    return written

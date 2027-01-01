@@ -30,6 +30,7 @@ from app.models import AIRequest, AuditLog, Receipt, Transaction
 from app.services import (
     audit_service,
     backup_service,
+    balance_service,
     receipt_service,
     security_service,
     settings_service,
@@ -290,6 +291,9 @@ def _purge(db: Session, dtype: str, days: int, actor: str, counter: dict) -> Non
     delete/audit/commit ordering each type can guarantee."""
     cutoff = _cutoff(days)
     if dtype == "transactions":
+        # Carry account balances forward first, in the same commit as the delete,
+        # so every balance reads the same afterwards (GitHub #571).
+        balance_service.carry_forward(db, cutoff.date())
         # FK cascades (PRAGMA foreign_keys=ON) drop splits + receipt matches and
         # null child_allocations / ai_requests references.
         _purge_dml(db, delete(Transaction).where(Transaction.transaction_date < cutoff.date()),
