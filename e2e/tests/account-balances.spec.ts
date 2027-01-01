@@ -127,7 +127,7 @@ test.describe("accounts: running balances (self-cleaning)", () => {
       picker.selectOption({ label: cash.name }),
     ]);
     await expect(row.locator(".tag", { hasText: "transfer" })).toBeVisible();
-    const field = page.locator(".txn-detail__field").filter({ has: picker });
+    const field = page.locator("tr.txn-detail .txn-detail__field").filter({ has: page.getByLabel("Transfer into") });
     await testInfo.attach("transfer-into-cash-picker", { body: await field.screenshot(), contentType: "image/png" });
 
     // The withdrawal already counted on the bank account; now it also adds to Cash.
