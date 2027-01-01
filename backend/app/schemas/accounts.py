@@ -23,6 +23,18 @@ class AccountBalanceOut(BaseModel):
     incomplete: bool  # some rows were left out for want of an FX rate
 
 
+class AccountSnapshotOut(BaseModel):
+    """A balance snapshot: the account's balance at the end of ``as_of_date``."""
+
+    id: int
+    as_of_date: date
+    balance: Decimal
+    note: str | None
+    # Gap from the previous snapshot plus the transactions between them, so zero
+    # once the missing ones are in. None on the first (the starting balance).
+    difference: Decimal | None
+
+
 class AccountOut(BaseModel):
     id: int
     name: str
