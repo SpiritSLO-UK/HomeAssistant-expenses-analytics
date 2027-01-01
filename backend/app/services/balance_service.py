@@ -228,6 +228,18 @@ def is_carried_forward(snapshot: SavingsBalance) -> bool:
     return snapshot.note == CARRIED_FORWARD_NOTE
 
 
+def _purged_to(rows: Iterable[SavingsBalance]) -> date | None:
+    """The latest carry-forward's date: a purge removed the transactions up to it."""
+    return max((r.as_of_date for r in rows if is_carried_forward(r)), default=None)
+
+
+def _difference(
+    db: Session, account: Account, base: str, previous: SavingsBalance, row: SavingsBalance
+) -> Decimal:
+    moved = _movement(db, account, base, previous.as_of_date, row.as_of_date)
+    return (Decimal(row.balance) - Decimal(previous.balance) - moved.total).quantize(TWO_DP)
+
+
 def snapshots(db: Session, account: Account) -> list[tuple[SavingsBalance, Decimal | None]]:
     """The account's snapshots, oldest first in ``SNAPSHOT_ORDER``, each with its
     unexplained difference: its balance minus the previous snapshot plus the
@@ -237,17 +249,32 @@ def snapshots(db: Session, account: Account) -> list[tuple[SavingsBalance, Decim
     rows = db.scalars(
         select(SavingsBalance).where(SavingsBalance.account_id == account.id).order_by(*SNAPSHOT_ORDER)
     ).all()
-    purged_to = max((r.as_of_date for r in rows if is_carried_forward(r)), default=None)
+    purged_to = _purged_to(rows)
     base = settings_service.get_base_currency(db)
     out: list[tuple[SavingsBalance, Decimal | None]] = []
     previous: SavingsBalance | None = None
     for row in rows:
         difference = None
         if previous is not None and (purged_to is None or row.as_of_date > purged_to):
-            moved = _movement(db, account, base, previous.as_of_date, row.as_of_date)
-            difference = (Decimal(row.balance) - Decimal(previous.balance) - moved.total).quantize(TWO_DP)
+            difference = _difference(db, account, base, previous, row)
         out.append((row, difference))
         previous = row
+    return out
+
+
+def latest_differences(db: Session, accounts: Iterable[Account]) -> dict[int, Decimal]:
+    """The unexplained difference on each account's latest snapshot (its anchor),
+    keyed by account id, for the accounts where ``snapshots`` shows one there.
+    Costs one snapshot query plus one indexed sum per such account."""
+    tracked = {a.id: a for a in accounts if a.account_type in BALANCE_TYPES}
+    if not tracked:
+        return {}
+    base = settings_service.get_base_currency(db)
+    out: dict[int, Decimal] = {}
+    for account_id, rows in _snapshots_by_account(db, list(tracked)).items():
+        purged_to = _purged_to(rows)
+        if len(rows) > 1 and (purged_to is None or rows[-1].as_of_date > purged_to):
+            out[account_id] = _difference(db, tracked[account_id], base, rows[-2], rows[-1])
     return out
 
 

@@ -12,6 +12,7 @@ import {
   listReceipts,
   listReviewItems,
   listTransactions,
+  SAME_DATE_REASON,
   setReviewStatus,
   updateTransaction,
   type ReviewItem,
@@ -35,7 +36,15 @@ const REASON_LABEL: Record<string, string> = {
   cloud_ai_approval_required: "Cloud AI approval",
   sensitive_data_detected: "Sensitive data",
   parser_error: "Parser error",
+  [SAME_DATE_REASON]: "Two balances on one date",
 };
+
+// A reason may carry a detail after a colon (`same_date_balances:2026-11-30`),
+// so labels are looked up by the part before it.
+function splitReason(reason: string): [string, string | null] {
+  const colon = reason.indexOf(":");
+  return colon === -1 ? [reason, null] : [reason.slice(0, colon), reason.slice(colon + 1)];
+}
 
 const SEVERITY_COLOUR: Record<string, string> = {
   info: "rgba(127,127,127,0.25)",
@@ -164,6 +173,8 @@ function ReviewRow({
   const dateFmt = useDateFormat();
   const isTxn = item.item_type === "transaction" && item.item_id != null;
   const isReceipt = item.item_type === "receipt" && item.item_id != null;
+  const [reasonKey, reasonDetail] = splitReason(item.reason);
+  const isBalanceClash = item.item_type === "account" && item.item_id != null && reasonKey === SAME_DATE_REASON;
   const [err, setErr] = useState<string | null>(null);
   const fail = (e: unknown) => setErr(String(e instanceof Error ? e.message : e));
   // Optimistic overlay for the "Categorise…" picker (FE-8): reflect the chosen
@@ -247,7 +258,7 @@ function ReviewRow({
     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, flexWrap: "wrap", padding: "10px 0", borderBottom: "1px solid rgba(127,127,127,0.2)" }}>
       <div style={{ minWidth: 0 }}>
         <span className="tag" style={{ background: SEVERITY_COLOUR[item.severity] }}>
-          {REASON_LABEL[item.reason] ?? item.reason}
+          {REASON_LABEL[reasonKey] ?? item.reason}
         </span>{" "}
         <span className="muted">{item.item_type}{item.item_id == null ? "" : ` #${item.item_id}`}</span>
         {item.suggested_action && <div style={{ marginTop: 4 }}>{item.suggested_action}</div>}
@@ -305,6 +316,13 @@ function ReviewRow({
         {isReceipt && (
           <Link className="btn btn--ghost" to={`/receipts?focus=${item.item_id}`}>
             Open receipt →
+          </Link>
+        )}
+        {/* Two balances on one date: the account's balances panel, where the user
+            keeps one (which resolves the item). */}
+        {isBalanceClash && (
+          <Link className="btn btn--ghost" to={`/accounts?balances=${item.item_id}&date=${reasonDetail ?? ""}`}>
+            Open balances →
           </Link>
         )}
         {!showResolved && (

@@ -157,7 +157,7 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   balances below: the latest snapshot plus any transactions dated after it (none,
   for a pot you only track by snapshots). The total, chart, sparkline, goals and
   forecast follow it, and the +/- control records a new snapshot from that figure.
-- **Account balances** *(in progress, API only so far)* - current, debit-card,
+- **Account balances** *(in progress)* - current, debit-card,
   cash, savings and "other" accounts get a running balance, worked out when it's
   read: the latest balance you entered plus every transaction dated after it
   (duplicates left out; archived rows and transfers counted). Nothing derived is
@@ -169,14 +169,17 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   *approximate*.
   A row with no rate yet is left out and marks it
   *incomplete*. An account with no balance entered shows
-  none, never £0. `GET /api/accounts` returns it, and
-  `/api/accounts/{id}/balances` lists, records and deletes the balances behind it:
-  the first is the starting balance (one "counting from 1 Dec" is recorded for 30
-  Nov) and later ones are checks. A check that disagrees wins, and the gap is
-  shown on it as an *unexplained difference* that clears once the missing
-  transaction is added. Entering a second balance for the same date files a Review
-  Queue item (with no amounts in it); keeping one deletes the other and resolves
-  it. A transfer between your own accounts can name the other account
+  none, never £0. The **Accounts** page shows each balance with its "as of" date
+  and these markers, with **Set starting balance** (counting from a date, so a
+  purchase that day counts against it) or **Check balance**, and a **Balances**
+  panel listing what you entered. A check that disagrees wins, and the gap is
+  shown on it, and on the account while it's the latest, as an *unexplained
+  difference* that clears once the missing transaction is added. Entering a
+  second balance for the same date files a Review Queue item (with no amounts in
+  it) that opens the panel on that date; **Keep this one** deletes the other and
+  resolves it. Carried-forward balances are hidden in the panel until you ask.
+  `GET /api/accounts` returns the balance, and `/api/accounts/{id}/balances`
+  lists, records and deletes the balances behind it. A transfer between your own accounts can name the other account
   (`transfer_account_id` on `PATCH /api/transactions/{id}`, which also marks the
   row as a transfer): an ATM withdrawal of -£100 into Cash takes £100 off the
   current account and adds it to Cash, with no mirror row and no change to
@@ -187,8 +190,7 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   merge re-points the transfers and same-date review items. A Curve row counts
   on the account its funding card is linked to, never on Curve itself, so a
   spend counts once whichever statement you import first; a row whose card
-  isn't linked yet counts nowhere until you link it. An Accounts page column
-  follows.
+  isn't linked yet counts nowhere until you link it.
 - **Investments & pensions** - track investment platforms and pensions: record a
   **value** from a statement (best for pensions, with a growth sparkline) or add
   **holdings** (units of a ticker with an average cost and a last price) to see

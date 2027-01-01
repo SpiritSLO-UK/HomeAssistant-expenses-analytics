@@ -1,7 +1,9 @@
 import { useState } from "react";
+import { useSearchParams } from "react-router-dom";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   ACCOUNT_TYPES,
+  BALANCE_TYPES,
   createAccount,
   deleteAccount,
   getMe,
@@ -14,6 +16,7 @@ import {
 } from "../api/client";
 import { useServerState } from "../lib/useServerState";
 import { useConfirm } from "../components/dialogs";
+import { BalanceForm, BalancePanel, BalanceSummary } from "../components/AccountBalances";
 
 function badge(a: Account): { label: string; colour: string } {
   if (a.owner_user_id === null) return { label: "Shared · household", colour: "#3aa55a" };
@@ -41,6 +44,16 @@ export default function Accounts() {
   const isAdmin = me.data?.is_admin === true;
   const accounts = useQuery({ queryKey: ["accounts"], queryFn: listAccounts });
   const users = useQuery({ queryKey: ["users"], queryFn: listUsers, enabled: isAdmin });
+  const canWrite = me.data?.can_write === true;
+  // A member blocked from Savings gets no savings balances here either.
+  const savingsBlocked = me.data?.blocked_nav_keys.includes("savings") ?? false;
+  const tracksBalance = (a: Account) =>
+    BALANCE_TYPES.includes(a.account_type) && !(savingsBlocked && a.account_type === "savings");
+  // A Review Queue item links here with ?balances=<account id>&date=<YYYY-MM-DD>.
+  const [params] = useSearchParams();
+  const focusId = Number(params.get("balances")) || null;
+  const focusDate = params.get("date");
+  const focusMissing = focusId !== null && accounts.data !== undefined && !accounts.data.some((a) => a.id === focusId);
 
   const [err, setErr] = useState<string | null>(null);
   const fail: Fail = (e) => setErr(errText(e));
@@ -52,12 +65,19 @@ export default function Accounts() {
         <h1 className="page__title">Accounts</h1>
       </div>
       {err && <p className="status status--error">{err}</p>}
+      {focusMissing && <p className="status status--warn">That account's balances aren't available to you.</p>}
       <p className="muted">
         Mark an account <strong>private</strong> to keep it (and its transactions) off everyone else's
         dashboards, budgets, exports and lists — only you and the household owner see it. Accounts left
         as <strong>shared</strong> are visible to every approved member. {isAdmin
           ? "As the owner you can assign an account to a person, and add, rename, delete or merge accounts."
           : "You can add an account and change the ones you own."}
+      </p>
+      <p className="muted">
+        Current, debit-card, cash, savings and "other" accounts get a running <strong>balance</strong> once you
+        set a starting balance: it's that balance plus every transaction dated after it. Check it against a
+        statement or your wallet now and then with <strong>Check balance</strong>; the check wins, and any gap
+        shows as an unexplained difference until the missing transactions are added.
       </p>
 
       <NewAccountCard isAdmin={isAdmin} fail={fail} clearErr={clearErr} />
@@ -76,6 +96,10 @@ export default function Accounts() {
               meId={me.data?.id ?? -1}
               users={users.data ?? []}
               accounts={accounts.data ?? []}
+              canWrite={canWrite}
+              tracksBalance={tracksBalance(a)}
+              focusDate={a.id === focusId ? focusDate : null}
+              focused={a.id === focusId}
               fail={fail}
               clearErr={clearErr}
             />
@@ -138,12 +162,18 @@ function NewAccountCard({ isAdmin, fail, clearErr }: Readonly<{ isAdmin: boolean
 
 type AccountPatch = { name?: string; is_shared?: boolean; owner_user_id?: number | null };
 
-function AccountRow({ account, isAdmin, meId, users, accounts, fail, clearErr }: Readonly<{
+function AccountRow({
+  account, isAdmin, meId, users, accounts, canWrite, tracksBalance, focused, focusDate, fail, clearErr,
+}: Readonly<{
   account: Account;
   isAdmin: boolean;
   meId: number;
   users: User[];
   accounts: Account[];
+  canWrite: boolean;
+  tracksBalance: boolean;
+  focused: boolean; // opened from a Review Queue link
+  focusDate: string | null;
   fail: Fail;
   clearErr: () => void;
 }>) {
@@ -153,6 +183,8 @@ function AccountRow({ account, isAdmin, meId, users, accounts, fail, clearErr }:
   const b = badge(account);
   const [renaming, setRenaming] = useState(false);
   const [newName, setNewName] = useServerState(account.name);
+  const [balanceForm, setBalanceForm] = useState(false);
+  const [panelOpen, setPanelOpen] = useState(focused);
 
   // Optimistic edit: the owner select + "shared" checkbox reflect the intended
   // state immediately (no flicker), snapshotting the accounts cache so a rejected
@@ -177,8 +209,11 @@ function AccountRow({ account, isAdmin, meId, users, accounts, fail, clearErr }:
   });
 
   return (
-    <div style={{ borderTop: "1px solid #2a2a2a", padding: "10px 0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}>
-      <div>
+    <article
+      aria-label={account.name}
+      style={{ borderTop: "1px solid #2a2a2a", padding: "10px 0", display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12, flexWrap: "wrap" }}
+    >
+      <div style={{ flex: "1 1 220px" }}>
         {renaming ? (
           <span className="form-row" style={{ gap: 6, alignItems: "center" }}>
             <input value={newName} onChange={(e) => setNewName(e.target.value)} autoFocus />
@@ -194,7 +229,23 @@ function AccountRow({ account, isAdmin, meId, users, accounts, fail, clearErr }:
         )}
       </div>
 
+      {tracksBalance && (
+        <div style={{ flex: "0 1 280px", textAlign: "right" }}>
+          <BalanceSummary account={account} />
+        </div>
+      )}
+
       <div className="form-row" style={{ gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+        {tracksBalance && canWrite && !balanceForm && (
+          <button className="btn btn--ghost" type="button" onClick={() => setBalanceForm(true)}>
+            {account.balance ? "Check balance" : "Set starting balance"}
+          </button>
+        )}
+        {tracksBalance && account.balance && (
+          <button className="btn btn--ghost" type="button" aria-expanded={panelOpen} onClick={() => setPanelOpen((v) => !v)}>
+            {panelOpen ? "Hide balances" : "Balances"}
+          </button>
+        )}
         {canEdit && !renaming && (
           <button className="btn btn--ghost" type="button" onClick={() => { setNewName(account.name); setRenaming(true); }}>Rename</button>
         )}
@@ -222,7 +273,18 @@ function AccountRow({ account, isAdmin, meId, users, accounts, fail, clearErr }:
         )}
         {isAdmin && <AccountAdminControls account={account} accounts={accounts} fail={fail} clearErr={clearErr} />}
       </div>
-    </div>
+
+      {tracksBalance && balanceForm && (
+        <div style={{ flexBasis: "100%" }}>
+          <BalanceForm account={account} onDone={() => setBalanceForm(false)} fail={fail} clearErr={clearErr} />
+        </div>
+      )}
+      {tracksBalance && panelOpen && account.balance && (
+        <div style={{ flexBasis: "100%" }}>
+          <BalancePanel account={account} highlight={focusDate} canWrite={canWrite} fail={fail} clearErr={clearErr} />
+        </div>
+      )}
+    </article>
   );
 }
 

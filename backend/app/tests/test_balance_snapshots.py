@@ -227,3 +227,20 @@ def test_the_carry_forward_note_is_refused(client):
     assert client.get(f"/api/accounts/{cash}/balances").json() == []
     ok = client.post(f"/api/accounts/{cash}/balances", json={**body, "note": "Counted the wallet"})
     assert ok.status_code == 201
+
+
+def test_accounts_list_shows_the_difference_on_the_latest_check(client):
+    aid = _account(client, "current_account")
+
+    def difference():
+        account = next(a for a in client.get("/api/accounts").json() if a["id"] == aid)
+        return account["balance"]["difference"]
+
+    _record(client, aid, "2026-10-31", "100.00")
+    assert difference() is None  # a starting balance has nothing to differ from
+    _record(client, aid, "2026-11-30", "70.00")
+    assert Decimal(difference()) == Decimal("-30.00")
+    _txn(aid, date(2026, 11, 10), "-30.00")
+    assert Decimal(difference()) == Decimal("0.00")
+    _carry_forward(aid, date(2026, 11, 30), "70.00")
+    assert difference() is None  # the transactions behind it may have been purged
