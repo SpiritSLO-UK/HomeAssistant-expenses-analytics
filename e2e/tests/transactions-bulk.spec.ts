@@ -119,8 +119,10 @@ test.describe("transactions: optimistic selects, CSV export, tags", () => {
 
   test("export CSV: selected rows only vs the whole filtered set (#4)", async ({ page }) => {
     await gotoPage(page, { route: "/transactions", heading: "Transactions" });
-    // Widen the range so there is a healthy set to export.
-    await page.getByRole("button", { name: "This year" }).click();
+    // Widen the range so there is a healthy set to export. A rolling window, not
+    // "This year": in early January the year holds too few demo rows to tick two
+    // without selecting the whole page, which adds a second bulk bar.
+    await page.getByRole("button", { name: "Last 90 days" }).click();
     await expect(page.locator("button.txn-row__toggle").first()).toBeVisible();
 
     // (a) Nothing selected -> the filtered set. Must be at least the visible page.
