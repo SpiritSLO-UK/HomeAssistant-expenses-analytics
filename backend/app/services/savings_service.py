@@ -267,7 +267,7 @@ def _to_goal_currency(
 ) -> Decimal:
     """Convert a linked account's balance into the goal's own currency so ``remaining``
     / ``percent`` / status / forecast never compare two currencies 1:1 (like the rest
-    of the module — see ``total_savings`` / ``_month_total``). Falls back to the raw
+    of the module — see ``total_savings`` / ``_total_in_base``). Falls back to the raw
     amount only when no rate is available, so a value is always present rather than the
     goal silently dropping to zero; same-currency and rate-available paths are exact."""
     converted = fx_service.convert_amount(db, amount, currency, goal_currency, on)
