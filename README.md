@@ -151,9 +151,12 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   signal** (whether you're ahead of or behind where the period says you should be).
 - **Savings** - track savings-account balances over time (manual snapshots, with
   a growth sparkline) and set **goals** with progress bars; a goal can follow a
-  savings account's latest balance or be tracked by hand. Goals with a recent
+  savings account's balance or be tracked by hand. Goals with a recent
   deposit history also show a **deposit-rate forecast** with an estimated
-  **time-to-goal**.
+  **time-to-goal**. A savings balance uses the same calculation as the account
+  balances below: the latest snapshot plus any transactions dated after it (none,
+  for a pot you only track by snapshots). The total, chart, sparkline, goals and
+  forecast follow it, and the +/- control records a new snapshot from that figure.
 - **Account balances** *(in progress, API only so far)* - current, debit-card,
   cash, savings and "other" accounts get a running balance, worked out when it's
   read: the latest balance you entered plus every transaction dated after it
