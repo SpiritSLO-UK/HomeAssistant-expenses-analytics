@@ -184,8 +184,11 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   or "other" account you can see, and unmarking the transfer clears it. If both
   sides were imported from two banks, leave it empty. An account that only
   receives transfers counts as in use, so it can't be deleted as empty, and a
-  merge re-points the transfers and same-date review items. An Accounts page
-  column follows.
+  merge re-points the transfers and same-date review items. A Curve row counts
+  on the account its funding card is linked to, never on Curve itself, so a
+  spend counts once whichever statement you import first; a row whose card
+  isn't linked yet counts nowhere until you link it. An Accounts page column
+  follows.
 - **Investments & pensions** - track investment platforms and pensions: record a
   **value** from a statement (best for pensions, with a growth sparkline) or add
   **holdings** (units of a ticker with an average cost and a last price) to see

@@ -10,8 +10,10 @@ entered last (highest id) is the anchor, as savings already does.
 Counted transactions are the account's rows except duplicates. Archived rows and
 transfers count, because the money still moved. A transfer between own accounts
 also counts on its target (``transfer_account_id``) with the opposite sign, so an
-ATM withdrawal of -100 into Cash puts 100 into Cash without a mirror row. Each
-balance is in the account's own currency:
+ATM withdrawal of -100 into Cash puts 100 into Cash without a mirror row. A Curve
+row counts on the funding account its label is linked to (``curve_funding_links``),
+never on Curve itself, and nowhere while its label is unlinked. Each balance is in
+the account's own currency:
 
 * a row in the account's currency counts as it is;
 * in a base-currency account, any other row counts at its stored ``base_amount``;
@@ -43,10 +45,10 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.orm import Session
 
-from app.models import Account, SavingsBalance, Transaction
+from app.models import Account, CurveFundingLink, SavingsBalance, Transaction
 from app.services import fx_service, review_service, settings_service
 
 BALANCE_TYPES = frozenset({"current_account", "debit_card", "cash", "savings", "other"})
@@ -103,7 +105,15 @@ def _movement(db: Session, account: Account, base: str, after: date, through: da
     another counts with its amounts the other way round. Rows that need a rate for
     each date (any other currency in a non-base account) have their base amounts
     summed per date and converted from the base currency at that date's cached rate."""
-    own = Transaction.account_id == account.id
+    # A Curve row (one with a funding-card label) counts on the account its label is
+    # linked to, never on Curve itself, and nowhere while the label is unlinked:
+    # whichever of the two statements is imported second has its copy skipped.
+    own = and_(Transaction.account_id == account.id, Transaction.funding_source.is_(None))
+    labels = db.scalars(
+        select(func.lower(CurveFundingLink.label)).where(CurveFundingLink.account_id == account.id)
+    ).all()
+    if labels:
+        own = or_(own, func.lower(Transaction.funding_source).in_(labels))
     window = [
         or_(own, Transaction.transfer_account_id == account.id),
         Transaction.is_duplicate.is_(False),
