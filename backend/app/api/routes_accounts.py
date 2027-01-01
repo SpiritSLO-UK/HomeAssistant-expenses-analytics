@@ -38,9 +38,8 @@ def _to_dict(
     account: Account,
     owner_names: dict[int, str],
     in_use: set[int] | None = None,
-    balances: dict[int, balance_service.Balance] | None = None,
+    balances: dict[int, dict] | None = None,
 ) -> dict:
-    balance = (balances or {}).get(account.id)
     return {
         "id": account.id,
         "name": account.name,
@@ -53,7 +52,7 @@ def _to_dict(
         "is_shared": account.is_shared,
         "is_private": account.owner_user_id is not None and not account.is_shared,
         "in_use": account.id in in_use if in_use is not None else False,
-        "balance": asdict(balance) if balance is not None else None,
+        "balance": (balances or {}).get(account.id),
     }
 
 
@@ -67,9 +66,16 @@ def _savings_blocked(user: User) -> bool:
     return auth_service.BLOCKABLE_NAV["savings"] in auth_service.blocked_api_prefixes(user)
 
 
-def _balances(db: Session, user: User, accounts: list[Account]) -> dict[int, balance_service.Balance]:
+def _balances(db: Session, user: User, accounts: list[Account]) -> dict[int, dict]:
+    """Each account's balance as the API shows it, with the unexplained difference
+    on its latest check."""
     blocked = _savings_blocked(user)
-    return balance_service.balances(db, [a for a in accounts if not (blocked and a.account_type == "savings")])
+    shown = [a for a in accounts if not (blocked and a.account_type == "savings")]
+    differences = balance_service.latest_differences(db, shown)
+    return {
+        account_id: {**asdict(balance), "difference": differences.get(account_id)}
+        for account_id, balance in balance_service.balances(db, shown).items()
+    }
 
 
 @router.get("", response_model=list[AccountOut])

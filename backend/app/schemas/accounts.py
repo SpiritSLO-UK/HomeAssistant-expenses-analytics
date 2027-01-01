@@ -21,6 +21,10 @@ class AccountBalanceOut(BaseModel):
     as_of: date
     approximate: bool  # some rows were converted at a cached FX rate
     incomplete: bool  # some rows were left out for want of an FX rate
+    # The unexplained difference on the latest check (see AccountSnapshotOut);
+    # None when the latest balance is the starting one or dated on or before a
+    # carry-forward.
+    difference: Decimal | None = None
 
 
 class AccountSnapshotOut(BaseModel):

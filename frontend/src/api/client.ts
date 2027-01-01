@@ -986,8 +986,9 @@ export interface ReviewItem {
   resolved_at: string | null;
 }
 
-export function listReviewItems(status = "open"): Promise<ReviewItem[]> {
-  return fetchJson<ReviewItem[]>(`api/review?status=${status}`);
+export function listReviewItems(status = "open", itemType?: string): Promise<ReviewItem[]> {
+  const type = itemType ? `&item_type=${encodeURIComponent(itemType)}` : "";
+  return fetchJson<ReviewItem[]>(`api/review?status=${status}${type}`);
 }
 
 export function setReviewStatus(id: number, status: string): Promise<ReviewItem> {
@@ -2809,6 +2810,27 @@ export interface Account {
   is_shared: boolean;
   is_private: boolean;
   in_use: boolean; // has transactions/snapshots → can only be merged, not deleted
+  // Running balance (GitHub #571); null when the type doesn't track one or no
+  // balance has been entered yet (never an invented zero).
+  balance: AccountBalance | null;
+}
+
+export interface AccountBalance {
+  amount: string; // in the account's own currency
+  as_of: string;
+  approximate: boolean; // some rows were converted at a cached exchange rate
+  incomplete: boolean; // some rows were left out for want of an exchange rate
+  difference: string | null; // unexplained difference on the latest check
+}
+
+// A balance snapshot: the account's balance at the end of `as_of_date`.
+export interface AccountSnapshot {
+  id: number;
+  as_of_date: string;
+  balance: string;
+  note: string | null;
+  difference: string | null; // null on the starting balance and before a purge
+  carried_forward: boolean; // written by a retention purge; can't be deleted
 }
 
 // Account types the backend accepts (mirrors schemas/accounts.ACCOUNT_TYPES).
@@ -2816,6 +2838,13 @@ export const ACCOUNT_TYPES = [
   "current_account", "debit_card", "credit_card", "savings", "loan", "mortgage",
   "cash", "investment", "pension", "other",
 ] as const;
+
+// Types that get a running balance (mirrors balance_service.BALANCE_TYPES).
+export const BALANCE_TYPES: readonly string[] = ["current_account", "debit_card", "cash", "savings", "other"];
+
+// Review Queue reason for two balances entered on one date; the item's reason is
+// this plus ":YYYY-MM-DD" (balance_service.SAME_DATE_REASON).
+export const SAME_DATE_REASON = "same_date_balances";
 
 export function listAccounts(): Promise<Account[]> {
   return fetchJson<Account[]>("api/accounts");
@@ -2847,5 +2876,26 @@ export function mergeAccount(id: number, targetId: number): Promise<Account> {
   return fetchJson<Account>(`api/accounts/${id}/merge`, {
     method: "POST",
     body: JSON.stringify({ target_id: targetId }),
+  });
+}
+
+export function listAccountBalances(id: number): Promise<AccountSnapshot[]> {
+  return fetchJson<AccountSnapshot[]>(`api/accounts/${id}/balances`);
+}
+
+export function recordAccountBalance(
+  id: number,
+  payload: { as_of_date: string; balance: string; note?: string },
+): Promise<AccountSnapshot> {
+  return fetchJson<AccountSnapshot>(`api/accounts/${id}/balances`, { method: "POST", body: JSON.stringify(payload) });
+}
+
+export function deleteAccountBalance(id: number, balanceId: number): Promise<{ deleted: boolean; id: number }> {
+  return fetchJson<{ deleted: boolean; id: number }>(`api/accounts/${id}/balances/${balanceId}`, { method: "DELETE" });
+}
+
+export function keepAccountBalance(id: number, balanceId: number): Promise<{ kept: number; deleted: number }> {
+  return fetchJson<{ kept: number; deleted: number }>(`api/accounts/${id}/balances/${balanceId}/keep`, {
+    method: "POST",
   });
 }
