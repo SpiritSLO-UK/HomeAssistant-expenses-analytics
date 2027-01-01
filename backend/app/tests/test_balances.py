@@ -350,7 +350,7 @@ def test_purge_carries_forward_beside_a_users_balance_on_the_cutoff_day(db):
     the user entered balances for the cutoff day. Without it the earlier check
     would show a difference over months whose transactions are gone. The user's
     balance stays the anchor on that day whatever the ids, so keeping the one
-    entered first still counts."""
+    entered first still counts, and deleting it falls back to the transactions."""
     cutoff = date(2026, 1, 1)
     acct = _account(db, account_type="current_account")
     _snap(db, acct, date(2025, 1, 1), "1000.00")  # starting balance
@@ -382,3 +382,8 @@ def test_purge_carries_forward_beside_a_users_balance_on_the_cutoff_day(db):
     first_check = next(row for row, _diff in listed if row.balance == Decimal("900.00"))
     assert balance_service.keep_snapshot(db, first_check) == 1  # the carry-forward stays
     assert balance_service.balances(db, [account])[acct].amount == Decimal("895.00")
+
+    # The carry-forward holds what the transactions made (950 - 20), not a copy of
+    # a check, so deleting the check gives the balance it would have before the purge.
+    balance_service.delete_snapshot(db, first_check)
+    assert balance_service.balances(db, [account])[acct].amount == Decimal("925.00")

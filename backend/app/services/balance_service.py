@@ -352,8 +352,10 @@ def carry_forward(db: Session, before: date) -> int:
     count (dated after its starting balance), so balances, and the differences on
     checks after the cutoff, read the same afterwards. It is written even beside a
     user's snapshot on that day, which stays the anchor, because the carry-forward
-    is what marks how far the purge went. Returns how many were written; the
-    caller commits, together with the purge."""
+    is what marks how far the purge went; its value comes from the transactions,
+    so deleting that snapshot later gives the balance it would have before the
+    purge. Returns how many were written; the caller commits, together with the
+    purge."""
     day = before - timedelta(days=1)
     accounts = {
         a.id: a for a in db.scalars(select(Account).where(Account.account_type.in_(BALANCE_TYPES))).all()
@@ -362,8 +364,10 @@ def carry_forward(db: Session, before: date) -> int:
     snaps = _snapshots_by_account(db, list(accounts))
     written = 0
     for account_id, account in accounts.items():
-        anchor = _anchor(snaps[account_id], day)
-        if anchor is None:  # no balance yet
+        # Worked out from the snapshots before the cutoff day, so a check the user
+        # entered for that day stays the anchor but is still theirs to delete.
+        anchor = _anchor(snaps[account_id], day - timedelta(days=1))
+        if anchor is None:  # no balance before the cutoff day
             continue
         if any(s.as_of_date == day and is_carried_forward(s) for s in snaps[account_id]):
             continue  # an earlier purge already carried forward to this day
