@@ -11,7 +11,7 @@ from __future__ import annotations
 from datetime import date, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
 from app.db.session import SessionLocal
 from app.models import Account, SavingsBalance, Transaction
@@ -343,3 +343,47 @@ def test_retention_purge_leaves_balances_identical(db):
     for account_id in (cash, checked, old):
         cutoff = next(c.as_of_date for c in carried if c.account_id == account_id)
         assert all(diff is None for day, diff in differences(account_id).items() if day <= cutoff)
+
+
+def test_purge_carries_forward_beside_a_users_balance_on_the_cutoff_day(db):
+    """The carry-forward marks how far the purge went, so it is written even when
+    the user entered balances for the cutoff day. Without it the earlier check
+    would show a difference over months whose transactions are gone. The user's
+    balance stays the anchor on that day whatever the ids, so keeping the one
+    entered first still counts, and deleting it falls back to the transactions."""
+    cutoff = date(2026, 1, 1)
+    acct = _account(db, account_type="current_account")
+    _snap(db, acct, date(2025, 1, 1), "1000.00")  # starting balance
+    _txn(db, acct, date(2025, 3, 1), "-50.00")
+    _snap(db, acct, date(2025, 6, 30), "950.00")  # a check that agrees
+    _txn(db, acct, date(2025, 9, 1), "-20.00")
+    _snap(db, acct, date(2025, 12, 31), "900.00")  # two checks on the cutoff day
+    _snap(db, acct, date(2025, 12, 31), "910.00")
+    _txn(db, acct, date(2026, 2, 1), "-5.00")
+    db.commit()
+    account = db.get(Account, acct)
+    assert balance_service.balances(db, [account])[acct].amount == Decimal("905.00")
+
+    assert balance_service.carry_forward(db, cutoff) == 1
+    db.execute(delete(Transaction).where(Transaction.transaction_date < cutoff))
+    db.commit()
+
+    assert balance_service.balances(db, [account])[acct].amount == Decimal("905.00")
+    listed = balance_service.snapshots(db, account)
+    assert [(row.as_of_date, balance_service.is_carried_forward(row)) for row, _diff in listed] == [
+        (date(2025, 1, 1), False),
+        (date(2025, 6, 30), False),
+        (date(2025, 12, 31), True),  # a user's balance comes after it on a shared date
+        (date(2025, 12, 31), False),
+        (date(2025, 12, 31), False),
+    ]
+    assert all(diff is None for _row, diff in listed)
+
+    first_check = next(row for row, _diff in listed if row.balance == Decimal("900.00"))
+    assert balance_service.keep_snapshot(db, first_check) == 1  # the carry-forward stays
+    assert balance_service.balances(db, [account])[acct].amount == Decimal("895.00")
+
+    # The carry-forward holds what the transactions made (950 - 20), not a copy of
+    # a check, so deleting the check gives the balance it would have before the purge.
+    balance_service.delete_snapshot(db, first_check)
+    assert balance_service.balances(db, [account])[acct].amount == Decimal("925.00")

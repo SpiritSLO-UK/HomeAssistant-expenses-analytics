@@ -8,7 +8,8 @@ from datetime import date
 from decimal import Decimal
 
 from app.db.session import SessionLocal
-from app.models import Transaction
+from app.models import SavingsBalance, Transaction
+from app.services import balance_service
 
 
 def _hdr(uid: str, name: str) -> dict[str, str]:
@@ -162,3 +163,67 @@ def test_deleting_one_by_hand_resolves_the_item(client):
     assert client.delete(f"/api/accounts/{aid}/balances/{second}").status_code == 200
     assert _open_items(client, aid) == []
     assert _balance(client, aid) == Decimal("123.45")
+
+
+def _carry_forward(account_id, on, balance) -> int:
+    """A snapshot as a retention purge writes it."""
+    with SessionLocal() as db:
+        row = SavingsBalance(
+            account_id=account_id, as_of_date=on, balance=Decimal(balance), currency="GBP",
+            note=balance_service.CARRIED_FORWARD_NOTE,
+        )
+        db.add(row)
+        db.commit()
+        return row.id
+
+
+def test_a_carry_forward_cant_be_deleted_or_kept(client):
+    aid = _account(client, "current_account")
+    _record(client, aid, "2026-10-31", "100.00")
+    carried = _carry_forward(aid, date(2026, 11, 30), "80.00")
+
+    for r in (
+        client.delete(f"/api/accounts/{aid}/balances/{carried}"),
+        client.post(f"/api/accounts/{aid}/balances/{carried}/keep"),
+    ):
+        assert r.status_code == 409
+    listed = client.get(f"/api/accounts/{aid}/balances").json()
+    assert [(s["id"], s["carried_forward"]) for s in listed][-1] == (carried, True)
+    assert listed[0]["carried_forward"] is False
+    assert _balance(client, aid) == Decimal("80.00")
+
+
+def test_a_check_on_a_carry_forwards_date_counts_instead_of_it_and_files_no_item(client):
+    aid = _account(client, "current_account")
+    _record(client, aid, "2026-10-31", "100.00")
+    carried = _carry_forward(aid, date(2026, 11, 30), "80.00")
+    check = _record(client, aid, "2026-11-30", "75.00").json()
+    assert check["difference"] is None  # the transactions behind it were purged
+    assert _open_items(client, aid) == []
+    assert _balance(client, aid) == Decimal("75.00")
+
+    # A second check on that date is a real pair: it files the item, and keeping
+    # the first deletes only the other check.
+    _record(client, aid, "2026-11-30", "70.00")
+    assert len(_open_items(client, aid)) == 1
+    assert client.post(f"/api/accounts/{aid}/balances/{check['id']}/keep").json()["deleted"] == 1
+    assert _open_items(client, aid) == []
+    assert [s["id"] for s in client.get(f"/api/accounts/{aid}/balances").json()][1:] == [carried, check["id"]]
+    assert _balance(client, aid) == Decimal("75.00")
+
+    # Deleting the check leaves the carry-forward as the anchor.
+    assert client.delete(f"/api/accounts/{aid}/balances/{check['id']}").status_code == 200
+    assert _balance(client, aid) == Decimal("80.00")
+
+
+def test_the_carry_forward_note_is_refused(client):
+    reserved = balance_service.CARRIED_FORWARD_NOTE
+    cash, pot = _account(client, "cash"), _account(client, "savings")
+    body = {"as_of_date": "2026-11-30", "balance": "50.00", "note": reserved}
+    assert client.post(f"/api/accounts/{cash}/balances", json=body).status_code == 422
+    assert client.post(f"/api/savings/accounts/{pot}/balances", json=body).status_code == 422
+    adjust = {"amount": "5.00", "direction": "deposit", "note": reserved}
+    assert client.post(f"/api/savings/accounts/{pot}/adjust", json=adjust).status_code == 422
+    assert client.get(f"/api/accounts/{cash}/balances").json() == []
+    ok = client.post(f"/api/accounts/{cash}/balances", json={**body, "note": "Counted the wallet"})
+    assert ok.status_code == 201

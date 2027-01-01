@@ -4,8 +4,21 @@ from __future__ import annotations
 
 from datetime import date
 from decimal import Decimal
+from typing import Annotated
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field
+
+from app.services.balance_service import CARRIED_FORWARD_NOTE
+
+
+def _not_reserved(note: str | None) -> str | None:
+    """A snapshot with this note would read as a carry-forward, which can't be deleted."""
+    if note == CARRIED_FORWARD_NOTE:
+        raise ValueError("This note is kept for balances carried forward by a retention purge.")
+    return note
+
+
+SnapshotNote = Annotated[str | None, AfterValidator(_not_reserved)]
 
 
 class SavingsAccountCreate(BaseModel):
@@ -40,7 +53,7 @@ class SavingsAccountUpdate(BaseModel):
 class BalanceCreate(BaseModel):
     as_of_date: date
     balance: Decimal
-    note: str | None = None
+    note: SnapshotNote = None
 
 
 class BalanceAdjust(BaseModel):
@@ -48,7 +61,7 @@ class BalanceAdjust(BaseModel):
 
     amount: Decimal = Field(gt=0)
     direction: str = "deposit"  # deposit | withdraw
-    note: str | None = None
+    note: SnapshotNote = None
 
 
 class BalanceOut(BaseModel):

@@ -35,7 +35,9 @@ Review Queue item; the user keeps one, or deletes one by hand, to resolve it.
 A retention purge permanently deletes old transactions, so it first writes a
 "carried forward" snapshot wherever deleted rows count (``carry_forward``), and
 balances read the same afterwards. Snapshots on or before a carry-forward have no
-difference, since the transactions behind it are gone.
+difference, since the transactions behind it are gone. A carry-forward marks how
+far the purge went, so it can't be deleted; a balance the user enters on its date
+is saved beside it, files no review item, and counts instead of it.
 """
 
 from __future__ import annotations
@@ -57,7 +59,16 @@ TWO_DP = Decimal("0.01")
 # so the item names no amount and no account; the balances panel it leads to
 # applies the usual visibility check.
 SAME_DATE_REASON = "same_date_balances"
+# Marks a carry-forward; the balance routes refuse it as a user's note.
 CARRIED_FORWARD_NOTE = "Carried forward before a retention purge"
+_USER_ENTERED = or_(SavingsBalance.note.is_(None), SavingsBalance.note != CARRIED_FORWARD_NOTE)
+# Date, then entry order, except that on a shared date a user's snapshot comes
+# after a carry-forward whatever the ids, so the user's one is the anchor.
+SNAPSHOT_ORDER = (
+    SavingsBalance.as_of_date,
+    case((SavingsBalance.note == CARRIED_FORWARD_NOTE, 0), else_=1),
+    SavingsBalance.id,
+)
 
 
 @dataclass(frozen=True)
@@ -79,13 +90,11 @@ class _Movement:
 
 
 def _snapshots_by_account(db: Session, account_ids: list[int]) -> dict[int, list[SavingsBalance]]:
-    """Every snapshot of these accounts in one query, grouped per account and
-    ordered by date then id, so on a shared date the one entered last comes last."""
+    """Every snapshot of these accounts in one query, grouped per account in
+    ``SNAPSHOT_ORDER``, so the anchor on a shared date comes last."""
     grouped: dict[int, list[SavingsBalance]] = {aid: [] for aid in account_ids}
     rows = db.scalars(
-        select(SavingsBalance)
-        .where(SavingsBalance.account_id.in_(account_ids))
-        .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
+        select(SavingsBalance).where(SavingsBalance.account_id.in_(account_ids)).order_by(*SNAPSHOT_ORDER)
     )
     for row in rows:
         grouped[row.account_id].append(row)
@@ -215,18 +224,20 @@ def balances_on_days(
 # --- Snapshots ---------------------------------------------------------------
 
 
+def is_carried_forward(snapshot: SavingsBalance) -> bool:
+    return snapshot.note == CARRIED_FORWARD_NOTE
+
+
 def snapshots(db: Session, account: Account) -> list[tuple[SavingsBalance, Decimal | None]]:
-    """The account's snapshots, oldest first (the one entered last comes last on a
-    shared date), each with its unexplained difference: its balance minus the
-    previous snapshot plus the counted transactions between them. The first, the
-    starting balance, has none, and neither does anything on or before the latest
-    carried-forward snapshot, because a purge removed the transactions behind it."""
+    """The account's snapshots, oldest first in ``SNAPSHOT_ORDER``, each with its
+    unexplained difference: its balance minus the previous snapshot plus the
+    counted transactions between them. The first, the starting balance, has none,
+    and neither does anything on or before the latest carried-forward snapshot,
+    because a purge removed the transactions behind it."""
     rows = db.scalars(
-        select(SavingsBalance)
-        .where(SavingsBalance.account_id == account.id)
-        .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
+        select(SavingsBalance).where(SavingsBalance.account_id == account.id).order_by(*SNAPSHOT_ORDER)
     ).all()
-    purged_to = max((r.as_of_date for r in rows if r.note == CARRIED_FORWARD_NOTE), default=None)
+    purged_to = max((r.as_of_date for r in rows if is_carried_forward(r)), default=None)
     base = settings_service.get_base_currency(db)
     out: list[tuple[SavingsBalance, Decimal | None]] = []
     previous: SavingsBalance | None = None
@@ -240,11 +251,12 @@ def snapshots(db: Session, account: Account) -> list[tuple[SavingsBalance, Decim
     return out
 
 
-def _on_date(db: Session, account_id: int, day: date) -> list[SavingsBalance]:
+def _entered_on(db: Session, account_id: int, day: date) -> list[SavingsBalance]:
+    """The user's snapshots of the account on ``day``, leaving out a carry-forward."""
     return list(
         db.scalars(
             select(SavingsBalance)
-            .where(SavingsBalance.account_id == account_id, SavingsBalance.as_of_date == day)
+            .where(SavingsBalance.account_id == account_id, SavingsBalance.as_of_date == day, _USER_ENTERED)
             .order_by(SavingsBalance.id)
         ).all()
     )
@@ -257,9 +269,10 @@ def _same_date_reason(day: date) -> str:
 def record_snapshot(
     db: Session, account: Account, *, as_of: date, balance: Decimal, note: str | None = None
 ) -> SavingsBalance:
-    """Record the account's balance at the end of ``as_of``. If that date already
-    has a snapshot, file a Review Queue item for the account; until the user keeps
-    one, the one entered last is the anchor."""
+    """Record the account's balance at the end of ``as_of``. If the user already
+    entered one for that date, file a Review Queue item for the account; until the
+    user keeps one, the one entered last is the anchor. A carry-forward on that
+    date raises no item: the new snapshot counts instead of it."""
     row = SavingsBalance(
         account_id=account.id,
         as_of_date=as_of,
@@ -277,11 +290,11 @@ def record_snapshot(
 
 def flag_same_dates(db: Session, account_id: int, days: Iterable[date]) -> None:
     """File the same-date Review Queue item for each of ``days`` that has more than
-    one snapshot for the account (``review_service.add`` reuses an open one).
-    The caller commits."""
+    one user-entered snapshot for the account (``review_service.add`` reuses an
+    open one). The caller commits."""
     clashes = db.scalars(
         select(SavingsBalance.as_of_date)
-        .where(SavingsBalance.account_id == account_id, SavingsBalance.as_of_date.in_(list(days)))
+        .where(SavingsBalance.account_id == account_id, SavingsBalance.as_of_date.in_(list(days)), _USER_ENTERED)
         .group_by(SavingsBalance.as_of_date)
         .having(func.count() > 1)
     ).all()
@@ -298,21 +311,32 @@ def flag_same_dates(db: Session, account_id: int, days: Iterable[date]) -> None:
         )
 
 
+def _refuse_carry_forward(snapshot: SavingsBalance) -> None:
+    """Deleting a carry-forward would lose the balance of the purged rows and let
+    earlier checks show differences over months whose transactions are gone."""
+    if is_carried_forward(snapshot):
+        raise ValueError("A balance carried forward by a retention purge can't be deleted.")
+
+
 def delete_snapshot(db: Session, snapshot: SavingsBalance) -> None:
-    """Delete a snapshot, so the previous one is the anchor again. Resolves the
-    same-date review item once its date has a single snapshot left."""
+    """Delete a user's snapshot, so the previous one is the anchor again. Resolves
+    the same-date review item once its date has a single one left. Raises
+    ``ValueError`` for a carry-forward."""
+    _refuse_carry_forward(snapshot)
     account_id, day = snapshot.account_id, snapshot.as_of_date
     db.delete(snapshot)
     db.flush()
-    if len(_on_date(db, account_id, day)) <= 1:
+    if len(_entered_on(db, account_id, day)) <= 1:
         review_service.resolve_for(db, item_type="account", item_id=account_id, reason=_same_date_reason(day))
     db.commit()
 
 
 def keep_snapshot(db: Session, snapshot: SavingsBalance) -> int:
-    """Keep this snapshot: delete the account's others on the same date and resolve
-    the review item. Returns how many were deleted."""
-    others = [s for s in _on_date(db, snapshot.account_id, snapshot.as_of_date) if s.id != snapshot.id]
+    """Keep this snapshot: delete the user's others on the same date (never a
+    carry-forward) and resolve the review item. Returns how many were deleted.
+    Raises ``ValueError`` for a carry-forward."""
+    _refuse_carry_forward(snapshot)
+    others = [s for s in _entered_on(db, snapshot.account_id, snapshot.as_of_date) if s.id != snapshot.id]
     for other in others:
         db.delete(other)
     review_service.resolve_for(
@@ -326,8 +350,12 @@ def carry_forward(db: Session, before: date) -> int:
     """Before a purge deletes every transaction dated before ``before``, write a
     snapshot at the end of the previous day for each account where deleted rows
     count (dated after its starting balance), so balances, and the differences on
-    checks after the cutoff, read the same afterwards. Returns how many were
-    written; the caller commits, together with the purge."""
+    checks after the cutoff, read the same afterwards. It is written even beside a
+    user's snapshot on that day, which stays the anchor, because the carry-forward
+    is what marks how far the purge went; its value comes from the transactions,
+    so deleting that snapshot later gives the balance it would have before the
+    purge. Returns how many were written; the caller commits, together with the
+    purge."""
     day = before - timedelta(days=1)
     accounts = {
         a.id: a for a in db.scalars(select(Account).where(Account.account_type.in_(BALANCE_TYPES))).all()
@@ -336,9 +364,13 @@ def carry_forward(db: Session, before: date) -> int:
     snaps = _snapshots_by_account(db, list(accounts))
     written = 0
     for account_id, account in accounts.items():
-        anchor = _anchor(snaps[account_id], day)
-        if anchor is None or anchor.as_of_date == day:  # no balance yet, or already a snapshot at the cutoff
+        # Worked out from the snapshots before the cutoff day, so a check the user
+        # entered for that day stays the anchor but is still theirs to delete.
+        anchor = _anchor(snaps[account_id], day - timedelta(days=1))
+        if anchor is None:  # no balance before the cutoff day
             continue
+        if any(s.as_of_date == day and is_carried_forward(s) for s in snaps[account_id]):
+            continue  # an earlier purge already carried forward to this day
         if _movement(db, account, base, snaps[account_id][0].as_of_date, day).last_date is None:
             continue  # the purge deletes nothing that counts here
         moved = _movement(db, account, base, anchor.as_of_date, day)

@@ -303,7 +303,10 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   *carried forward* balance is recorded at the cutoff for each account whose
   running balance counted them, so account balances read the same afterwards
   (balances entered before the cutoff no longer show a difference, as the
-  transactions behind it are gone).
+  transactions behind it are gone). It is recorded even beside a balance you
+  entered for that day, and it can't be deleted, because it marks how far the
+  purge went. A balance you enter for its date counts instead of it and raises
+  no Review Queue item.
   Receipts also have a default-on
   "delete the original file once it's processed & matched" toggle that keeps the
   extracted fields but drops the image. Changing the policy or running a purge is
