@@ -33,9 +33,12 @@ you prefer that visibility over isolation, set `database_path` back to
 
 1. **Add-on container isolation.** The app runs in its own container; `/data`
    is a private volume.
-2. **No shared mappings.** `addon/config.yaml` maps no host folders. Network is
-   ingress-only (`host_network: false`); the supervisor/HA/auth APIs are
-   disabled (`hassio_api`, `homeassistant_api`, `auth_api` = false).
+2. **No shared mappings.** `addon/config.yaml` maps no host folders. The add-on
+   uses ingress (`host_network: false`) and disables the Supervisor and auth APIs
+   (`hassio_api: false`, `auth_api: false`). It enables the Core API
+   (`homeassistant_api: true`) for the optional energy-cost offset. When you
+   choose `ha_api`, the app reads only the entities you name. It never lists
+   entities or writes to Core.
 3. **File permissions.** `run.sh` sets the data directory to `700` and the
    database file to `600` (owner-only) on startup.
 4. **AppArmor (optional).** `addon/apparmor.txt.example` confines the add-on to
@@ -109,10 +112,11 @@ behave exactly as before.
   what decides access. When Supervisor sends `X-Remote-User-Groups`, the owner
   is the first HA administrator (`system-admin`) seen while there's no approved
   owner, so a non-admin who opens it first stays pending. Without that header
-  (standalone, a Supervisor older than 2026.10.4, or an HA user in no group,
-  for whom Supervisor leaves it out) the first user ever seen becomes the owner,
-  as before. Everyone else appears **pending** with no data access until the
-  owner approves them.
+  the first user ever seen becomes the owner. The header is absent in standalone
+  mode and on Supervisor versions before 2026.10.4. Supervisor also omits it for
+  an HA user in no group or when it cannot look up the user in Core, for example
+  after a Supervisor restart while Core is unreachable. Everyone else appears
+  **pending** with no data access until the owner approves them.
 - **Last-owner guard.** The household's last active owner can't be demoted,
   disabled or deleted (you can never lock yourself out of administration).
 - **Optional MFA (TOTP).** Per user, off by default. When on, a 6-digit code is
