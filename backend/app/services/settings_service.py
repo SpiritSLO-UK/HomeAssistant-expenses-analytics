@@ -49,8 +49,12 @@ BACKUP_MIN_KEEP = "backup_min_keep"
 LOG_LEVEL = "log_level"
 # Which MQTT sensors NOT to publish (backlog: let the user choose). JSON
 # {"groups": [...], "sensors": [...]} of *disabled* sensor groups + individual
-# sensor keys. Empty/unset = publish everything (the original behaviour).
+# sensor keys. Empty/unset = publish everything (the original behaviour), except
+# the opt-in groups below, which also keep an "opted_in" list of those turned on.
 MQTT_PUBLISH_SELECTION = "mqtt_publish_selection"
+# Sensor groups that stay off until turned on (GitHub #571: account balances),
+# where every other group is on until turned off.
+MQTT_OPT_IN_GROUPS = frozenset({"balances"})
 # Manifest of the row ids a ``load_demo`` created (JSON), so "Remove demo data"
 # can delete exactly the demo's own rows and nothing a real import/user added.
 DEMO_MANIFEST = "demo_manifest"
@@ -505,26 +509,34 @@ def get_default_vendor_country(db: Session) -> str | None:
 
 def get_mqtt_publish_selection(db: Session) -> dict:
     """Disabled MQTT sensor groups + individual sensor keys (backlog: choose what to
-    publish). Returns ``{"groups": [...], "sensors": [...]}``; empty lists (the
-    default) mean publish everything. Tolerates a missing/garbled value."""
+    publish). Returns ``{"groups": [...], "sensors": [...]}``; by default only the
+    opt-in groups are disabled. Tolerates a missing/garbled value."""
+    data: dict = {}
     raw = get(db, MQTT_PUBLISH_SELECTION)
-    if not raw:
-        return {"groups": [], "sensors": []}
-    try:
-        data = json.loads(raw)
-        return {
-            "groups": [str(g) for g in data.get("groups", [])],
-            "sensors": [str(s) for s in data.get("sensors", [])],
-        }
-    except (ValueError, TypeError):  # pragma: no cover - defensive against bad data
-        return {"groups": [], "sensors": []}
+    if raw:
+        try:
+            data = json.loads(raw)
+        except (ValueError, TypeError):  # pragma: no cover - defensive against bad data
+            data = {}
+    opted_in = {str(g) for g in data.get("opted_in", [])}
+    return {
+        "groups": sorted({str(g) for g in data.get("groups", [])} | (MQTT_OPT_IN_GROUPS - opted_in)),
+        "sensors": [str(s) for s in data.get("sensors", [])],
+    }
 
 
 def set_mqtt_publish_selection(db: Session, *, groups: list[str], sensors: list[str]) -> None:
+    """Store the disabled groups and sensors. An opt-in group left out of
+    ``groups`` is recorded as turned on."""
+    disabled = set(groups)
     set_value(
         db,
         MQTT_PUBLISH_SELECTION,
-        json.dumps({"groups": sorted(set(groups)), "sensors": sorted(set(sensors))}),
+        json.dumps({
+            "groups": sorted(disabled - MQTT_OPT_IN_GROUPS),
+            "sensors": sorted(set(sensors)),
+            "opted_in": sorted(MQTT_OPT_IN_GROUPS - disabled),
+        }),
     )
 
 

@@ -25,13 +25,14 @@ import json
 import time
 from datetime import UTC, date, datetime
 
-from sqlalchemy import select
+from sqlalchemy import not_, or_, select
 from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.logging import get_logger
-from app.models import Budget, Project
+from app.models import Account, Budget, Project, SavingsBalance
 from app.services import (
+    balance_service,
     budget_service,
     dashboard_service,
     project_service,
@@ -103,7 +104,32 @@ SENSOR_GROUP_LABELS: dict[str, str] = {
     "budgets": "Budgets (one or two per budget)",
     "projects": "Projects (one per project)",
     "energy": "Energy offset",
+    # Off until turned on (settings_service.MQTT_OPT_IN_GROUPS).
+    "balances": "Account balances (one per account with a balance that isn't private)",
 }
+
+
+def _balance_accounts(db: Session, *, private: bool) -> list[Account]:
+    """Accounts with a running balance (GitHub #571: a balance type with at least
+    one balance entered): the private ones, or those anyone in the household may
+    see. Only the latter are ever published."""
+    household = or_(Account.owner_user_id.is_(None), Account.is_shared.is_(True))
+    has_balance = select(SavingsBalance.id).where(SavingsBalance.account_id == Account.id).exists()
+    return list(
+        db.scalars(
+            select(Account)
+            .where(
+                Account.account_type.in_(balance_service.BALANCE_TYPES),
+                not_(household) if private else household,
+                has_balance,
+            )
+            .order_by(Account.name, Account.id)
+        ).all()
+    )
+
+
+def _balance_key(account_id: int) -> str:
+    return f"balance_{account_id}"
 
 
 def _all_sensors(db: Session, ref: date | None = None) -> list[dict]:
@@ -145,6 +171,13 @@ def _all_sensors(db: Session, ref: date | None = None) -> list[dict]:
     if energy_service.get_config(db)["source"] != "off":
         _add("energy", _money("energy_offset_this_month", "Energy Offset This Month",
                               str(energy_service.last_saving(db)), currency, "mdi:solar-power"))
+    # One balance per account that isn't private, in its own currency.
+    accounts = _balance_accounts(db, private=False)
+    balances = balance_service.balances(db, accounts)
+    for a in accounts:
+        icon = "mdi:wallet" if a.account_type == "cash" else "mdi:bank"
+        _add("balances", _money(_balance_key(a.id), f"Balance {a.name}",
+                                str(balances[a.id].amount), a.currency, icon))
     return sensors
 
 
@@ -176,6 +209,7 @@ def _sensor_index(db: Session) -> list[tuple[str, str]]:
 
     if energy_service.get_config(db)["source"] != "off":
         index.append(("energy", "energy_offset_this_month"))
+    index.extend(("balances", _balance_key(a.id)) for a in _balance_accounts(db, private=False))
     return index
 
 
@@ -437,6 +471,13 @@ def publish_all(db: Session, ref: date | None = None, connect=None) -> dict:
         for sensor in disabled:
             if not _publish(client, _discovery_topic(sensor["object_id"]), "", wait=_PUBLISH_TIMEOUT):
                 failed += 1
+        # A private account's balance is never published. One made private since
+        # it was loses its entity and its last retained value too.
+        for account in _balance_accounts(db, private=True):
+            key = _balance_key(account.id)
+            for topic in (_discovery_topic(f"finance_{key}"), _state_topic(key)):
+                if not _publish(client, topic, "", wait=_PUBLISH_TIMEOUT):
+                    failed += 1
     finally:
         _safe_loop_stop(client)
         _safe_disconnect(client)
