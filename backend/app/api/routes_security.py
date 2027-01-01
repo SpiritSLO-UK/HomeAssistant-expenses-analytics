@@ -9,15 +9,17 @@ follow-up to #214: these previously had no auth at all).
 
 from __future__ import annotations
 
+from threading import Lock
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 from sqlalchemy.orm import Session
 
+from app.db import session as dbsession
 from app.db.session import get_db
 from app.models import User
-from app.services import security_health_service, security_service
+from app.services import auth_service, security_health_service, security_service
 from app.services.auth_service import require_owner
 
 router = APIRouter(prefix="/security", tags=["security"])
@@ -48,21 +50,41 @@ def status() -> dict:
     return security_service.status()
 
 
-@router.post("/unlock", responses={400: {"description": "Bad request"}})
-def unlock(payload: Passphrase) -> dict:
-    if not payload.passphrase:
-        # An empty submission is a malformed request, not a failed *attempt*: reject it
-        # up front with a clear, distinct message so it never feeds the brute-force
-        # counter or gets conflated with "Wrong passphrase.".
-        raise HTTPException(status_code=400, detail="A passphrase is required.")
-    if not security_service.unlock(payload.passphrase):
-        failed = security_service.record_failed_unlock()
-        raise HTTPException(
-            status_code=400,
-            detail=f"Wrong passphrase. ({failed} failed attempt(s) in the last hour.)",
-        )
-    security_service.record_successful_unlock()
-    return {"status": "unlocked"}
+# One database, one passphrase. Serialise the check and result so concurrent
+# requests cannot all pass the limit or unlock an already opened database.
+_unlock_lock = Lock()
+_UNLOCK_LIMIT = 5
+
+
+@router.post("/unlock", responses={
+    400: {"description": "Missing or incorrect passphrase"},
+    403: {"description": "Home Assistant administrator required"},
+    409: {"description": "Database already unlocked"},
+    429: {"description": "Too many failed attempts"},
+})
+def unlock(payload: Passphrase, request: Request) -> dict:
+    with _unlock_lock:
+        if not dbsession.is_locked():
+            raise HTTPException(status_code=409, detail="The database is already unlocked.")
+        groups = auth_service._groups_from_request(request)
+        if groups is not None and auth_service.HA_ADMIN_GROUP not in groups:
+            raise HTTPException(status_code=403, detail="Ask a Home Assistant administrator to unlock the database.")
+        if not payload.passphrase:
+            raise HTTPException(status_code=400, detail="A passphrase is required.")
+        if security_service.failed_unlock_summary(window_minutes=1)["recent"] >= _UNLOCK_LIMIT:
+            raise HTTPException(
+                status_code=429,
+                detail="Too many failed attempts. Try again in a minute.",
+                headers={"Retry-After": "60"},
+            )
+        if not security_service.unlock(payload.passphrase):
+            failed = security_service.record_failed_unlock()
+            raise HTTPException(
+                status_code=400,
+                detail=f"Wrong passphrase. ({failed} failed attempt(s) in the last hour.)",
+            )
+        security_service.record_successful_unlock()
+        return {"status": "unlocked"}
 
 
 @router.post("/enable", responses={400: {"description": "Bad request"}})

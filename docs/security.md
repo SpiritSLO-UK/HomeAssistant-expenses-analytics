@@ -132,6 +132,12 @@ behave exactly as before.
   *required* - and each code is spent on first use so it can't be replayed. You
   can regenerate the set at any time (which invalidates the old one). An owner can
   still disable/re-enrol MFA for another user as a fallback.
+- **Database unlock.** `POST /api/security/unlock` returns 409 if the database
+  is already open. While locked, a trusted groups header must include
+  `system-admin` (otherwise 403). Without the header or with header trust off,
+  the passphrase alone suffices. Five failures in the last minute block further
+  checks across all users (429, retry in a minute). Rejected requests do not
+  check a passphrase, count as failures or trigger alerts.
 - **Failed-unlock visibility.** Because the DB is sealed during an unlock attempt,
   failures are recorded to a small file beside it and surfaced on the unlock
   screen and in the security-health panel.
