@@ -16,7 +16,7 @@ from sqlalchemy.orm import Session, selectinload
 
 from app.api import uploads
 from app.db.session import dml_rowcount, get_db
-from app.models import Category, Project, Transaction, User, Vendor
+from app.models import Account, Category, Project, Transaction, User, Vendor
 from app.schemas.receipts import ReceiptOut
 from app.schemas.tags import SetTagsRequest
 from app.schemas.transactions import (
@@ -31,6 +31,7 @@ from app.schemas.transactions import (
 from app.services import (
     audit_service,
     backup_service,
+    balance_service,
     export_service,
     geo,
     import_service,
@@ -475,6 +476,31 @@ def bulk_update(
     return {"updated": len(visible)}
 
 
+def _apply_transfer_target(request: Request, db: Session, txn: Transaction, data: dict) -> None:
+    """Keep ``transfer_account_id`` in step with ``is_transfer`` (#571): setting a
+    target marks the row as a transfer, and unmarking the transfer clears it. The
+    target must be another account the caller can see that gets a running balance."""
+    target_id = data.get("transfer_account_id")
+    if target_id is None:
+        if data.get("is_transfer") is False:
+            data["transfer_account_id"] = None
+        return
+    if data.get("is_transfer") is False:
+        raise HTTPException(status_code=400, detail="A transfer target needs the row marked as a transfer")
+    scope = visible_account_scope(request, db)
+    target = db.get(Account, target_id)
+    if target is None or (scope is not None and target_id not in scope):
+        raise HTTPException(status_code=400, detail="Unknown account")
+    if target_id == txn.account_id:
+        raise HTTPException(status_code=400, detail="A transfer can't go into its own account")
+    if target.account_type not in balance_service.BALANCE_TYPES:
+        raise HTTPException(
+            status_code=400,
+            detail="A transfer can only go into a current account, debit card, cash, savings or other account",
+        )
+    data["is_transfer"] = True
+
+
 @router.get("/{transaction_id}", response_model=TransactionDetailOut, responses={404: {"description": "Not found"}})
 def get_transaction(transaction_id: int, request: Request, db: Annotated[Session, Depends(get_db)]) -> Transaction:
     return _get_visible_txn(request, db, transaction_id)
@@ -497,6 +523,7 @@ def update_transaction(
     if "country" in data:  # normalise like the bulk path: ISO-2 upper, "" clears
         code = (data["country"] or "").strip().upper()[:2]
         data["country"] = code or None
+    _apply_transfer_target(request, db, txn, data)
     for field, value in data.items():
         setattr(txn, field, value)
     db.commit()

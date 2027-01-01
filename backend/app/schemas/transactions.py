@@ -50,6 +50,7 @@ class TransactionOut(BaseModel):
     project_id: int | None
     is_split: bool
     is_transfer: bool
+    transfer_account_id: int | None = None  # the other account in a transfer between own accounts
     is_income: bool
     is_duplicate: bool
     is_business: bool
@@ -83,6 +84,8 @@ class TransactionUpdate(BaseModel):
     project_id: int | None = None
     merchant_id: int | None = None
     is_transfer: bool | None = None
+    # Setting a target marks the row as a transfer; unmarking the transfer clears it.
+    transfer_account_id: int | None = None
     is_income: bool | None = None
     is_business: bool | None = None
     vat_amount: Decimal | None = None

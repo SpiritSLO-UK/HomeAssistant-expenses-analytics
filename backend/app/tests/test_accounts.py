@@ -18,13 +18,14 @@ from app.models import (
     CurveFundingLink,
     Holding,
     Household,
+    ReviewItem,
     SavingsBalance,
     SavingsGoal,
     Statement,
     Transaction,
     User,
 )
-from app.services import account_service
+from app.services import account_service, balance_service, review_service
 
 
 def _hdr(uid: str, name: str | None = None) -> dict[str, str]:
@@ -220,12 +221,18 @@ def test_merge_unknown_account_404(client):
 
 
 def _seed_all_refs(db, account_id: int, household_id: int) -> None:
-    """Create exactly one row in every table that references ``accounts.id`` so a
+    """Create exactly one row for every column that references ``accounts.id`` so a
     merge can be proven to re-point all of them."""
+    elsewhere = Account(household_id=household_id, name="Elsewhere", account_type="cash", currency="GBP")
+    db.add(elsewhere)
+    db.flush()
     db.add_all([
         Transaction(account_id=account_id, transaction_date=date(2026, 5, 2),
                     description_raw="X", amount=Decimal("-5.00"), currency="GBP",
                     direction="debit", base_amount=Decimal("-5.00"), fx_rate=Decimal("1")),
+        Transaction(account_id=elsewhere.id, transfer_account_id=account_id, is_transfer=True,
+                    transaction_date=date(2026, 5, 2), description_raw="TRANSFER", amount=Decimal("-5.00"),
+                    currency="GBP", direction="debit", base_amount=Decimal("-5.00"), fx_rate=Decimal("1")),
         Statement(account_id=account_id, source_type="manual_upload"),
         SavingsBalance(account_id=account_id, as_of_date=date(2026, 5, 2), balance=Decimal("100.00")),
         SavingsGoal(account_id=account_id, name="Goal", target_amount=Decimal("500.00"),
@@ -337,13 +344,106 @@ def test_merge_private_into_shared_refused_then_allowed(db):
 
 def test_account_refs_cover_all_fks():
     """Fails if a new foreign key to ``accounts.id`` is added without extending
-    ``_ACCOUNT_REFS`` — otherwise a merge would orphan or CASCADE-drop those rows."""
-    covered = {model.__tablename__ for _label, model, _col in account_service._ACCOUNT_REFS}
+    ``_ACCOUNT_REFS`` — otherwise a merge would orphan or CASCADE-drop those rows.
+    Compares (table, column) pairs, so a second account column on a table that is
+    already listed (``transactions.transfer_account_id``) can't pass unnoticed."""
+    covered = {(model.__tablename__, col.key) for _label, model, col in account_service._ACCOUNT_REFS}
     referencing = {
-        table.name
+        (table.name, fk.parent.name)
         for table in Base.metadata.tables.values()
         for fk in table.foreign_keys
         if fk.column.table.name == "accounts" and fk.column.name == "id"
     }
     missing = referencing - covered
     assert not missing, f"account FKs missing from _ACCOUNT_REFS: {missing}"
+
+
+# --- transfers between own accounts and same-date review items (#571) ---
+
+
+def _transfer(account_id: int, into: int | None, amount: str = "-100.00") -> Transaction:
+    return Transaction(account_id=account_id, transfer_account_id=into, is_transfer=True,
+                       transaction_date=date(2026, 12, 3), description_raw="ATM", amount=Decimal(amount),
+                       currency="GBP", direction="debit", base_amount=Decimal(amount), fx_rate=Decimal("1"))
+
+
+def _open_items(db, account_id: int) -> set[str]:
+    return set(db.scalars(select(ReviewItem.reason).where(
+        ReviewItem.item_type == "account", ReviewItem.item_id == account_id, ReviewItem.status == "open",
+    )))
+
+
+def test_merge_repoints_transfer_targets_and_clears_transfers_into_their_own_account(db):
+    src = Account(name="Src", account_type="cash", currency="GBP")
+    dst = Account(name="Dst", account_type="cash", currency="GBP")
+    other = Account(name="Current", account_type="current_account", currency="GBP")
+    db.add_all([src, dst, other])
+    db.flush()
+    rows = [_transfer(other.id, src.id), _transfer(dst.id, src.id), _transfer(src.id, dst.id)]
+    db.add_all(rows)
+    db.commit()
+    src_id, dst_id, ids = src.id, dst.id, [r.id for r in rows]
+
+    account_service.merge_account(db, src_id, dst_id, actor="tester")
+
+    db.expire_all()
+    into_src, dst_to_src, src_to_dst = (db.get(Transaction, i) for i in ids)
+    assert into_src.transfer_account_id == dst_id  # re-pointed, not nulled by ON DELETE SET NULL
+    for row in (dst_to_src, src_to_dst):  # now inside one account: the target goes, the flag stays
+        assert (row.account_id, row.transfer_account_id, row.is_transfer) == (dst_id, None, True)
+
+
+def test_an_account_that_only_receives_transfers_is_in_use_and_not_deleted_as_empty(client):
+    _setup(client)
+    cash = client.post("/api/accounts", json={"name": "Cash", "account_type": "cash"}).json()["id"]
+    current = client.post("/api/accounts", json={"name": "Current", "account_type": "current_account"}).json()["id"]
+    with SessionLocal() as db:
+        db.add(_transfer(current, cash))
+        db.commit()
+    assert _acct(client, None, cash)["in_use"] is True
+    r = client.delete(f"/api/accounts/{cash}")
+    assert r.status_code == 409
+    assert "transfers in" in r.json()["detail"]
+    with SessionLocal() as db:
+        link = db.scalar(select(Transaction.transfer_account_id).where(Transaction.description_raw == "ATM"))
+    assert link == cash  # ON DELETE SET NULL never ran
+
+
+def test_merge_moves_same_date_review_items_to_the_target(db):
+    src = Account(name="Src", account_type="cash", currency="GBP")
+    dst = Account(name="Dst", account_type="cash", currency="GBP")
+    db.add_all([src, dst])
+    db.commit()
+    src_id, dst_id = src.id, dst.id
+    nov_30, dec_31 = date(2026, 11, 30), date(2026, 12, 31)
+    balance_service.record_snapshot(db, src, as_of=nov_30, balance=Decimal("10"))
+    balance_service.record_snapshot(db, src, as_of=nov_30, balance=Decimal("12"))  # files an item on Src
+    balance_service.record_snapshot(db, src, as_of=dec_31, balance=Decimal("20"))
+    balance_service.record_snapshot(db, dst, as_of=dec_31, balance=Decimal("25"))  # one each: no item yet
+    assert _open_items(db, src_id) == {"same_date_balances:2026-11-30"}
+
+    account_service.merge_account(db, src_id, dst_id, actor="tester")
+
+    assert _open_items(db, src_id) == set()
+    assert _open_items(db, dst_id) == {"same_date_balances:2026-11-30", "same_date_balances:2026-12-31"}
+    # Keeping one of the moved pair finds and resolves the item on the target.
+    kept = db.scalars(select(SavingsBalance).where(
+        SavingsBalance.account_id == dst_id, SavingsBalance.as_of_date == nov_30,
+    )).first()
+    balance_service.keep_snapshot(db, kept)
+    assert _open_items(db, dst_id) == {"same_date_balances:2026-12-31"}
+
+
+def test_delete_account_resolves_its_open_review_items(db):
+    """Deleting a snapshot resolves its item, but an item re-opened from the Review
+    Queue afterwards could outlive its (now empty) account."""
+    acct = Account(name="Empty", account_type="cash", currency="GBP")
+    db.add(acct)
+    db.commit()
+    acct_id = acct.id
+    review_service.add(db, item_type="account", item_id=acct_id, reason="same_date_balances:2026-11-30")
+    db.commit()
+
+    account_service.delete_account(db, acct_id)
+
+    assert _open_items(db, acct_id) == set()

@@ -176,7 +176,16 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   shown on it as an *unexplained difference* that clears once the missing
   transaction is added. Entering a second balance for the same date files a Review
   Queue item (with no amounts in it); keeping one deletes the other and resolves
-  it. An Accounts page column follows.
+  it. A transfer between your own accounts can name the other account
+  (`transfer_account_id` on `PATCH /api/transactions/{id}`, which also marks the
+  row as a transfer): an ATM withdrawal of -£100 into Cash takes £100 off the
+  current account and adds it to Cash, with no mirror row and no change to
+  spending. The other account must be another current, debit-card, cash, savings
+  or "other" account you can see, and unmarking the transfer clears it. If both
+  sides were imported from two banks, leave it empty. An account that only
+  receives transfers counts as in use, so it can't be deleted as empty, and a
+  merge re-points the transfers and same-date review items. An Accounts page
+  column follows.
 - **Investments & pensions** - track investment platforms and pensions: record a
   **value** from a statement (best for pensions, with a growth sparkline) or add
   **holdings** (units of a ticker with an average cost and a last price) to see
