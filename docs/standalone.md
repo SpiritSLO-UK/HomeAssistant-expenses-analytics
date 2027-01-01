@@ -66,7 +66,9 @@ docker compose up -d              # Compose reads ./.env automatically
 | `HAFI_CURRENCY` | `GBP` | Base (display) currency; amounts are stored in their original currency. Changeable later in Settings. |
 | `HAFI_PRIVACY_MODE` | `strict_local` | AI posture: `strict_local` / `no_ai` = off; `local_llm` = local endpoint; `cloud_manual` = cloud, approve each request; `cloud_auto` = cloud, automatic. |
 | `HAFI_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR`. Also editable at runtime in Settings. |
-| `HAFI_TRUST_PROXY_HEADERS` | `true` | Whether to trust `X-Remote-User-*` identity headers. See the trust-model caveat below. |
+| `HAFI_TRUST_PROXY_HEADERS` | `true` | Accept identity headers only from trusted peers. See below. |
+| `HAFI_TRUSTED_PROXY_IPS` | `[]` | JSON array of direct proxy IP addresses. |
+| `HAFI_BEHIND_INGRESS` | `false` | Require an identity from a trusted proxy when header trust is on. |
 | `HAFI_MQTT_ENABLED` | `false` | Publish finance sensors over MQTT (with `HAFI_MQTT_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD`). |
 | `HAFI_OCR_ENABLED` | `false` | Local receipt/scanned-statement OCR (Tesseract; bundled in the image). |
 | `HAFI_AI_API_KEY` | _(empty)_ | Secret key for a cloud (or auth'd local) LLM; the endpoint + model are chosen in **Settings → AI**. |
@@ -81,23 +83,14 @@ and stored in the database - not here. The full list is in the
 ## Exposure & trust model - read before going beyond localhost
 
 The shipped `docker-compose.yml` publishes the app on **`8099:8099`**, which binds
-the port to **every** host interface with **no reverse proxy in front**. That is
-fine on a single machine you reach over `localhost`, but it is **not safe to expose
-to a wider network as-is**: the app derives identity from `X-Remote-User-*` headers
-and bootstraps the first caller it sees as the **owner**, so anyone who can reach
-the raw port could forge those headers and take over.
+the port to **every** host interface. Standalone requests without a trusted
+identity use the local account. Setting `HAFI_TRUST_PROXY_HEADERS=false` also
+gives every caller that account. Restrict access even when using TLS.
 
-Before exposing it beyond the host, do **one** of:
-
-1. **Keep it localhost-only** - bind the published port to loopback:
-   `ports: ["127.0.0.1:8099:8099"]`.
-2. **Front it with an authenticating, header-stripping reverse proxy** that
-   terminates TLS and injects its own trusted identity - see
-   [reverse-proxy.md](reverse-proxy.md) and the bundled `docker-compose.tls.yml` /
-   `Caddyfile`.
-3. **Turn off header trust** - set `HAFI_TRUST_PROXY_HEADERS=false` so the app
-   ignores all `X-Remote-User-*` headers and resolves every request to the single
-   `local` owner.
+Bind the port to loopback (`ports: ["127.0.0.1:8099:8099"]`) for local use.
+For multiple users, keep the backend private and use an authenticating proxy.
+Set `HAFI_TRUSTED_PROXY_IPS` and `HAFI_BEHIND_INGRESS=true` as described in
+[reverse-proxy.md](reverse-proxy.md) before upgrading.
 
 Full detail and the reasoning are in **[security.md](security.md)**. To serve it
 over HTTPS across your network, see **[reverse-proxy.md](reverse-proxy.md)**

@@ -26,26 +26,35 @@ therefore no cookie to mark `Secure`/`HttpOnly` - but the token still travels ov
 the network on every request, so **TLS is what protects it in transit**. Serve the
 app over HTTPS whenever it's reachable beyond `localhost`.
 
-## Identity headers - strip inbound spoofs (or turn trust off)
+## Configure trusted identity headers
 
-TLS is only half the job. The app derives identity from `X-Remote-User-*` headers
-and bootstraps the first caller as the household **owner**, so a proxy that
-forwards **client-supplied** `X-Remote-User-*` headers unfiltered lets any client
-impersonate a user. When you put a proxy in front to expose the app, do **one** of:
+**Upgrading an authenticating proxy?** Standalone trusts no peer by default.
+The add-on trusts only the Supervisor (`172.30.32.2`). Set these variables on
+your standalone app before upgrading, replacing the example addresses with
+your proxy's direct TCP addresses.
 
-- **Strip every inbound `X-Remote-User-*` header** at the proxy (and inject your
-  own trusted identity if the proxy authenticates users). The bundled `Caddyfile`
-  does not forward client identity headers; if you write your own nginx/Traefik
-  config, clear them explicitly - e.g. in nginx add
-  `proxy_set_header X-Remote-User-Id ""; proxy_set_header X-Remote-User-Name "";
-  proxy_set_header X-Remote-User-Display-Name ""; proxy_set_header X-Remote-User-Groups "";`
-  to the `location` block below.
-- **Or turn header trust off** - set `HAFI_TRUST_PROXY_HEADERS=false` (default
-  `true`; CR-SEC-4 / #370) so the app ignores all `X-Remote-User-*` headers and
-  resolves every request to the single `local` owner. This is the right switch
-  for a single-user standalone box whose proxy does not supply identity.
+```dotenv
+HAFI_TRUST_PROXY_HEADERS=true
+HAFI_TRUSTED_PROXY_IPS=["192.0.2.7","2001:db8::7"]
+HAFI_BEHIND_INGRESS=true
+```
 
-See [security.md](security.md) for the full trust model.
+- Use a JSON array of individual IP addresses. In Docker use the address the
+  app sees on its private network. Give the proxy a stable address and avoid
+  a shared gateway that also carries direct client traffic. `X-Forwarded-For`
+  cannot establish trust.
+- Authenticate each user and remove all client-supplied `X-Remote-User-*`
+  headers. Set a stable `X-Remote-User-Id` and supply name, display name and
+  groups only from your authentication system. With both switches on, the app
+  rejects API requests without a trusted peer and user ID, except for health.
+- Keep port 8099 private. Use the supplied entry point (`python -m app.main`).
+  If launching Uvicorn directly, pass `--no-proxy-headers`. The app processes
+  forwarded addresses and scheme itself after checking the socket peer.
+
+**Single-user standalone.** If the proxy only terminates TLS, set
+`HAFI_TRUST_PROXY_HEADERS=false`. All callers then share the local owner.
+The bundled Caddy example supplies TLS only. Restrict access to that service
+or add authentication. See [security.md](security.md).
 
 ## Quick start - Caddy (bundled)
 
@@ -106,6 +115,11 @@ server {
 
     location / {
         proxy_pass http://127.0.0.1:8099;   # or http://app:8099 on a shared network
+        # Single-user example. Clear all inbound identity headers.
+        proxy_set_header X-Remote-User-Id "";
+        proxy_set_header X-Remote-User-Name "";
+        proxy_set_header X-Remote-User-Display-Name "";
+        proxy_set_header X-Remote-User-Groups "";
         proxy_set_header Host              $host;
         proxy_set_header X-Forwarded-For   $proxy_add_x_forwarded_for;
         proxy_set_header X-Forwarded-Proto $scheme;

@@ -49,6 +49,12 @@ except Exception:
     print(default)
 PY
   }
+  # The add-on must never fall back to the standalone owner.
+  export HAFI_BEHIND_INGRESS=true
+  # Only the add-on has a known proxy. Standalone trusts no peer by default.
+  if [[ -z "${HAFI_TRUSTED_PROXY_IPS:-}" ]]; then
+    export HAFI_TRUSTED_PROXY_IPS='["172.30.32.2"]'
+  fi
   export HAFI_DATABASE_PATH="$(read_option database_path /data/finance/finance.db)"
   export HAFI_CURRENCY="$(read_option currency GBP)"
   export HAFI_PRIVACY_MODE="$(read_option privacy_mode strict_local)"

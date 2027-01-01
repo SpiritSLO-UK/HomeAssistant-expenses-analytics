@@ -64,6 +64,10 @@ default) and edit it - or set the `HAFI_*` vars in
 [`docker-compose.yml`](docker-compose.yml) directly. Then
 **Settings → Demo data → Load demo data** to explore.
 
+If a reverse proxy signs users in, set `HAFI_TRUSTED_PROXY_IPS` to its direct
+IP address and enable `HAFI_BEHIND_INGRESS` before upgrading. Standalone trusts
+no proxy by default. See [proxy setup](docs/reverse-proxy.md).
+
 Full standalone guide - config, exposure/trust caveat, HTTPS and upgrades - is in
 **[docs/standalone.md](docs/standalone.md)**. See the [CHANGELOG](CHANGELOG.md) for
 what's in this release. _Provided "as is", no warranty, not financial advice - keep

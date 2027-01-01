@@ -21,6 +21,15 @@ asserted via display_name there and via external_id on the /api/users list.
 
 from __future__ import annotations
 
+from unittest.mock import Mock
+
+import pytest
+import uvicorn
+from fastapi.testclient import TestClient
+
+from app import main
+from app.config import Settings, settings
+from app.db import session as dbsession
 from app.services import auth_service
 
 # The display_name the local fallback assigns when headers are ignored/absent
@@ -30,6 +39,71 @@ _LOCAL_DISPLAY = "Local User"
 
 def _hdr(uid: str, name: str | None = None) -> dict[str, str]:
     return {"X-Remote-User-Id": uid, "X-Remote-User-Display-Name": name or uid}
+
+
+def test_untrusted_peer_gets_no_identity_or_groups(client):
+    direct = TestClient(main.app, client=("192.0.2.10", 50000))
+    headers = {
+        **_hdr("ha-alice", "Alice"),
+        "X-Remote-User-Groups": "system-users",
+        "X-Forwarded-For": "172.30.32.2",
+        "X-Forwarded-Proto": "https",
+    }
+    me = direct.get("/api/users/me", headers=headers).json()
+    assert (me["display_name"], me["role"]) == (_LOCAL_DISPLAY, "owner")
+    assert [u["external_id"] for u in client.get("/api/users").json()] == ["local"]
+    redirect = direct.get("/api/users/me/", headers=headers, follow_redirects=False)
+    assert redirect.headers["location"].startswith("http://")
+
+
+def test_addon_rejects_direct_access_even_while_locked(client, monkeypatch):
+    monkeypatch.setattr(settings, "behind_ingress", True)
+    direct = TestClient(main.app, client=("172.30.33.9", 50000))
+    headers = {**_hdr("ha-admin"), "X-Remote-User-Groups": "system-admin", "X-Forwarded-For": "172.30.32.2"}
+    assert direct.get("/api/users/me", headers=headers).status_code == 403
+    assert direct.get("/api/users/me").status_code == 403
+    assert client.get("/api/users/me").status_code == 403
+    assert direct.get("/api/health").status_code == 200
+    monkeypatch.setattr(dbsession, "is_locked", lambda: True)
+    assert direct.post("/api/security/unlock", headers=headers, json={"passphrase": "test"}).status_code == 403
+
+
+def test_supervisor_keeps_identity_when_forwarding_browser_address(client, monkeypatch):
+    monkeypatch.setattr(settings, "behind_ingress", True)
+    headers = {
+        **_hdr("ha-kid", "Kid"),
+        "X-Remote-User-Groups": "system-users",
+        "X-Forwarded-For": "192.0.2.10",
+        "X-Forwarded-Proto": "https",
+    }
+    me = client.get("/api/users/me", headers=headers).json()
+    assert (me["display_name"], me["status"]) == ("Kid", "pending")
+    redirect = client.get("/api/users/me/", headers=headers, follow_redirects=False)
+    assert redirect.headers["location"].startswith("https://")
+
+
+def test_configured_proxy_can_forward_identity(client, monkeypatch):
+    monkeypatch.setenv("HAFI_TRUSTED_PROXY_IPS", '["192.0.2.7", "::1"]')
+    monkeypatch.setattr(settings, "trusted_proxy_ips", Settings(_env_file=None).trusted_proxy_ips)
+    proxy = TestClient(main.app, client=("192.0.2.7", 50000))
+    assert proxy.get("/api/users/me", headers=_hdr("ha-alice", "Alice")).json()["display_name"] == "Alice"
+    assert client.get("/api/users/me", headers=_hdr("ha-alice")).json()["display_name"] == _LOCAL_DISPLAY
+
+
+def test_standalone_trusts_no_peer_by_default_and_rejects_wildcards(monkeypatch):
+    monkeypatch.delenv("HAFI_TRUSTED_PROXY_IPS")
+    assert Settings(_env_file=None).trusted_proxy_ips == []
+    monkeypatch.setenv("HAFI_TRUSTED_PROXY_IPS", '["*"]')
+    with pytest.raises(ValueError):
+        Settings(_env_file=None)
+
+
+def test_server_preserves_direct_peer_until_identity_check(monkeypatch):
+    run = Mock()
+    monkeypatch.setattr(uvicorn, "run", run)
+    main.run()
+    assert run.call_args.kwargs["proxy_headers"] is False
+    assert run.call_args.kwargs["forwarded_allow_ips"] == ["172.30.32.2"]
 
 
 def test_flag_off_ignores_spoofed_identity_resolves_local_owner(client, monkeypatch):

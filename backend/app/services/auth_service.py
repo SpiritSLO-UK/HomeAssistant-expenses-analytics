@@ -179,11 +179,9 @@ def _identity_from_request(request: Request) -> tuple[str, str]:
     """Return ``(external_id, display_name)`` from ingress headers or the local
     fallback. Never raises — an unauthenticated edge resolves to the local user.
 
-    When ``trust_proxy_headers`` is off (CR-SEC-4, standalone hardening) the
-    inbound ``X-Remote-User-*`` headers are ignored entirely and every request
-    resolves to the single ``local`` owner, so a direct peer can't forge an
-    identity by supplying them. The default (on) preserves the HA-ingress model."""
-    if not settings.trust_proxy_headers:
+    Only a trusted peer can supply identity when header trust is enabled.
+    In ingress mode the guard rejects missing identities before this fallback."""
+    if not settings.trust_proxy_headers or not getattr(request.state, "trusted_proxy", False):
         return LOCAL_EXTERNAL_ID, "Local User"
     headers = request.headers
     ext_id = (headers.get(HEADER_ID) or "").strip()
@@ -197,7 +195,7 @@ def _groups_from_request(request: Request) -> set[str] | None:
     """The HA group ids from ``X-Remote-User-Groups``, or ``None`` when there's no
     header (standalone, an older Supervisor, an HA user in no group, or proxy
     headers not trusted)."""
-    if not settings.trust_proxy_headers:
+    if not settings.trust_proxy_headers or not getattr(request.state, "trusted_proxy", False):
         return None
     raw = request.headers.get(HEADER_GROUPS)
     if raw is None:
