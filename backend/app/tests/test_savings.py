@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
+
+from app.db.session import SessionLocal
+from app.models import Transaction
 
 
 def _account(client, name="ISA") -> int:
@@ -91,6 +94,33 @@ def test_deposit_and_withdraw_adjust_latest_balance(client):
     assert Decimal(client.get("/api/savings/summary").json()["total_savings"]) == Decimal("1150.00")
     # A bad direction is rejected.
     assert client.post(f"/api/savings/accounts/{aid}/adjust", json={"amount": "5", "direction": "sideways"}).status_code == 400
+
+
+def test_transactions_after_the_latest_snapshot_count(client):
+    """Savings share the running-balance calculation (#571): a transaction after the
+    latest snapshot moves the balance, sparkline, total, a linked goal (and its
+    forecast) and the history, and the +/- control builds on it."""
+    aid = _account(client)
+    _add_balance(client, aid, (date.today() - timedelta(days=40)).isoformat(), "1000")
+    with SessionLocal() as db:
+        db.add(Transaction(
+            account_id=aid, transaction_date=date.today() - timedelta(days=10), description_raw="STANDING ORDER",
+            amount=Decimal("200.00"), currency="GBP", direction="credit", base_amount=Decimal("200.00"),
+        ))
+        db.commit()
+
+    summary = client.get("/api/savings/summary").json()
+    assert Decimal(summary["accounts"][0]["latest_balance"]) == Decimal("1200")
+    assert [Decimal(v) for v in summary["accounts"][0]["balance_series"]] == [Decimal("1000"), Decimal("1200")]
+    assert Decimal(summary["total_savings"]) == Decimal("1200")
+    goal = client.post("/api/savings/goals", json={"name": "Car", "target_amount": "2000", "account_id": aid}).json()
+    assert Decimal(goal["current"]) == Decimal("1200")
+    assert Decimal(goal["forecast"]["monthly_deposit_rate"]) == Decimal("200.00")  # +200 over 30 days
+    assert Decimal(client.get("/api/savings/history?months=1").json()["months"][-1]["total"]) == Decimal("1200")
+
+    dep = client.post(f"/api/savings/accounts/{aid}/adjust", json={"amount": "50", "direction": "deposit"})
+    assert Decimal(dep.json()["balance"]) == Decimal("1250.00")
+    assert Decimal(client.get("/api/savings/summary").json()["total_savings"]) == Decimal("1250.00")
 
 
 def test_interest_rate_and_projection(client):
@@ -383,8 +413,6 @@ def test_update_goal_can_clear_target_date(db):
 
 
 # --- Deposit-rate / time-to-goal forecast (pure) -----------------------------
-
-from datetime import timedelta  # noqa: E402
 
 
 def test_forecast_steady_rate_reaches_goal_by_projected_date():

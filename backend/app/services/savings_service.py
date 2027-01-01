@@ -1,6 +1,9 @@
 """Savings accounts, balance snapshots and goals (spec §12.4; backlog #96, #91).
 
-All money is kept as ``Decimal``. Totals are reported in the household base
+All money is kept as ``Decimal``. An account's balance comes from the shared
+running-balance calculation (``balance_service``, GitHub #571): its latest snapshot
+plus any counted transactions after it, which for the usual snapshot-only pot is
+just the latest snapshot. Totals are reported in the household base
 currency: each account's balance is converted via the cached FX rate before
 summing (SR-3), so a mixed-currency total is correct rather than added 1:1. A
 foreign balance with no available rate is left out of the base total (mirroring a
@@ -17,7 +20,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.models import Account, SavingsBalance, SavingsGoal
-from app.services import analytics_service, fx_service, settings_service
+from app.services import analytics_service, balance_service, fx_service, settings_service
 from app.services.household_service import get_or_create_default_household
 
 SAVINGS_TYPE = "savings"
@@ -76,9 +79,9 @@ def get_savings_account(db: Session, account_id: int) -> Account:
 def adjust_balance(db: Session, account_id: int, *, delta: Decimal,
                    note: str | None = None) -> SavingsBalance:
     """Deposit (positive delta) or withdraw (negative) by recording a new balance
-    snapshot for today at ``latest + delta``. Reuses the snapshot history so the
+    snapshot for today at today's balance + delta. Reuses the snapshot history so the
     +/- control and manual balances live in one timeline."""
-    current = latest_balance(db, account_id) or Decimal("0")
+    current = latest_balance(db, account_id, on=date.today()) or Decimal("0")
     new_balance = (current + Decimal(delta)).quantize(TWO_DP)
     return record_balance(db, account_id, as_of=date.today(), balance=new_balance, note=note)
 
@@ -138,109 +141,67 @@ def balance_history(db: Session, account_id: int) -> list[SavingsBalance]:
     )
 
 
-def _snapshots_by_account(db: Session, account_ids: list[int]) -> dict[int, list[SavingsBalance]]:
-    """All snapshots for ``account_ids`` grouped by account, each date-ordered, in
-    ONE query (avoids the per-account N+1 of calling ``balance_history`` in a loop).
-    Every requested account gets a list (empty if it has no snapshots)."""
-    grouped: dict[int, list[SavingsBalance]] = {aid: [] for aid in account_ids}
-    if not account_ids:
-        return grouped
-    rows = db.scalars(
-        select(SavingsBalance)
-        .where(SavingsBalance.account_id.in_(account_ids))
-        .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
-    ).all()
-    for row in rows:
-        grouped[row.account_id].append(row)
-    return grouped
-
-
-def _latest_balances(db: Session, account_ids: list[int]) -> dict[int, Decimal]:
-    """Latest snapshot balance per account (by date, ``id`` as tiebreak) in ONE
-    query. Accounts with no snapshot are omitted from the result."""
-    latest: dict[int, Decimal] = {}
-    for account_id, snaps in _snapshots_by_account(db, account_ids).items():
-        if snaps:  # ascending order → the last row is the newest
-            latest[account_id] = Decimal(snaps[-1].balance)
-    return latest
-
-
-def _balance_as_of(snaps: list, end: date) -> Decimal | None:
-    """The latest snapshot balance strictly before ``end`` (snaps are date-ordered)."""
-    as_of_balance = None
-    for snap in snaps:
-        if snap.as_of_date < end:
-            as_of_balance = Decimal(snap.balance)
-        else:
-            break
-    return as_of_balance
-
-
-def _month_total(db: Session, accounts: list, snaps: dict, end: date, base: str, on: date) -> Decimal:
-    """Point-in-time total across accounts as of ``end``, converted to base
-    (a foreign balance with no available rate is skipped)."""
+def _total_in_base(
+    db: Session, accounts: list[Account], balances: dict[int, balance_service.Balance], base: str, on: date
+) -> Decimal:
+    """Total of the accounts' balances, each converted to base at ``on``'s rate (a
+    foreign balance with no available rate is skipped)."""
     total = Decimal("0.00")
     for a in accounts:
-        bal = _balance_as_of(snaps[a.id], end)
+        bal = balances.get(a.id)
         if bal is None:
             continue
-        converted = fx_service.convert_amount(db, bal, a.currency, base, on)
+        converted = fx_service.convert_amount(db, bal.amount, a.currency, base, on)
         if converted is not None:
             total += converted
     return total
 
 
 def history(db: Session, *, account_ids: set[int] | None = None, months: int = 12) -> dict:
-    """Total savings over time: each month's point-in-time total — the latest
-    snapshot of every account as of that month's end — oldest first. Powers the
-    Savings over-time chart + range selector (period epic)."""
+    """Total savings over time: each month's point-in-time total (every account's
+    balance at that month's end), oldest first. Powers the Savings over-time chart
+    and range selector (period epic)."""
     windows = analytics_service._month_windows(date.today(), max(1, months))
     base = settings_service.get_base_currency(db)
     today = date.today()
     accounts = list_accounts(db, account_ids=account_ids)
-    snaps = _snapshots_by_account(db, [a.id for a in accounts])
+    # Windows are [start, end), so a month's last day is the day before ``end``.
+    per_month = balance_service.balances_on_days(db, accounts, [end - timedelta(days=1) for _s, end in windows])
     series = [
         {
             "month": start.strftime("%Y-%m"),
-            "total": str(_month_total(db, accounts, snaps, end, base, today).quantize(TWO_DP)),
+            "total": str(_total_in_base(db, accounts, balances, base, today).quantize(TWO_DP)),
         }
-        for start, end in windows
+        for (start, _end), balances in zip(windows, per_month, strict=True)
     ]
     return {"currency": base, "months": series}
 
 
-def latest_balance(db: Session, account_id: int) -> Decimal | None:
-    row = db.scalars(
-        select(SavingsBalance)
-        .where(SavingsBalance.account_id == account_id)
-        .order_by(SavingsBalance.as_of_date.desc(), SavingsBalance.id.desc())
-        .limit(1)
-    ).first()
-    return Decimal(row.balance) if row else None
+def latest_balance(db: Session, account_id: int, on: date | None = None) -> Decimal | None:
+    """The account's balance (at the end of ``on`` when given): its latest snapshot
+    plus any counted transactions after it. ``None`` when it has no snapshot."""
+    account = db.get(Account, account_id)
+    if account is None:
+        return None
+    bal = balance_service.balances(db, [account], on=on).get(account_id)
+    return bal.amount if bal is not None else None
 
 
 def total_savings(
     db: Session, *, owner_user_id: int | None = None, account_ids: set[int] | None = None
 ) -> Decimal:
-    """Sum of the latest snapshot of every savings account, converted to base (SR-3).
+    """Sum of every savings account's balance, converted to base (SR-3).
     A foreign balance with no available rate is skipped."""
-    base = settings_service.get_base_currency(db)
-    today = date.today()
     accounts = list_accounts(db, owner_user_id=owner_user_id, account_ids=account_ids)
-    latest = _latest_balances(db, [a.id for a in accounts])
-    total = Decimal("0.00")
-    for account in accounts:
-        bal = latest.get(account.id)
-        if bal is not None:
-            converted = fx_service.convert_amount(db, bal, account.currency, base, today)
-            if converted is not None:
-                total += converted
-    return total
+    return _total_in_base(
+        db, accounts, balance_service.balances(db, accounts), settings_service.get_base_currency(db), date.today()
+    )
 
 
 def account_to_dict(db: Session, account: Account) -> dict:
     history = balance_history(db, account.id)
-    latest = latest_balance(db, account.id) if history else None
+    current = balance_service.balances(db, [account]).get(account.id)
+    latest = current.amount if current is not None else None
     rate = Decimal(account.interest_rate) if account.interest_rate is not None else None
     # Simple projection: one year of interest at the current balance + rate.
     projected = (
@@ -248,8 +209,11 @@ def account_to_dict(db: Session, account: Account) -> dict:
     )
     # Compact date-ordered balance series for the collapsed-row sparkline, so the
     # frontend needs no per-account fetch just to draw it. Trailing-capped to keep
-    # the summary payload small; reuses the history already loaded above.
-    series = [str(Decimal(b.balance)) for b in history[-SPARKLINE_MAX_POINTS:]]
+    # the summary payload small; reuses the history already loaded above. Ends on
+    # the current balance when transactions after the latest snapshot moved it.
+    series = [str(Decimal(b.balance)) for b in history]
+    if current is not None and current.as_of > history[-1].as_of_date:
+        series.append(str(current.amount))
     return {
         "id": account.id,
         "name": account.name,
@@ -259,7 +223,7 @@ def account_to_dict(db: Session, account: Account) -> dict:
         "balance_count": len(history),
         "interest_rate": str(rate) if rate is not None else None,
         "projected_annual_interest": str(projected) if projected is not None else None,
-        "balance_series": series,
+        "balance_series": series[-SPARKLINE_MAX_POINTS:],
     }
 
 
@@ -311,7 +275,7 @@ def _to_goal_currency(
 
 
 def goal_current(db: Session, goal: SavingsGoal) -> Decimal:
-    """A linked goal tracks its account's latest balance, converted into the goal's
+    """A linked goal tracks its account's current balance, converted into the goal's
     currency; otherwise the manual ``current_amount``."""
     account = _linked_account(db, goal)
     if account is not None:
@@ -463,14 +427,20 @@ def _goal_snapshots(db: Session, goal: SavingsGoal) -> list[tuple[date, Decimal]
     """Dated balance history backing a goal's deposit rate, each point converted into
     the goal's currency so the inferred rate matches the goal's target units. Only
     linked goals have one; a manual goal tracks a single ``current_amount`` (no history
-    → no rate)."""
+    → no rate). Ends on the current balance when transactions after the latest
+    snapshot moved it."""
     account = _linked_account(db, goal)
     if account is None:
         return []
-    return [
+    points = [
         (b.as_of_date, _to_goal_currency(db, Decimal(b.balance), account.currency, goal.currency, b.as_of_date))
         for b in balance_history(db, account.id)
     ]
+    current = balance_service.balances(db, [account]).get(account.id)
+    if current is not None and points and current.as_of > points[-1][0]:
+        converted = _to_goal_currency(db, current.amount, account.currency, goal.currency, current.as_of)
+        points.append((current.as_of, converted))
+    return points
 
 
 def _goal_annual_rate(db: Session, goal: SavingsGoal) -> Decimal | None:

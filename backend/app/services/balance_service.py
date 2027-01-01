@@ -36,7 +36,7 @@ difference, since the transactions behind it are gone.
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
@@ -74,18 +74,25 @@ class _Movement:
     incomplete: bool
 
 
-def _anchors(db: Session, account_ids: list[int], on: date | None) -> dict[int, SavingsBalance]:
-    """Each account's anchor: its latest snapshot (on or before ``on`` when given),
-    highest id first on a shared date. Accounts with no such snapshot are left out."""
-    stmt = (
+def _snapshots_by_account(db: Session, account_ids: list[int]) -> dict[int, list[SavingsBalance]]:
+    """Every snapshot of these accounts in one query, grouped per account and
+    ordered by date then id, so on a shared date the one entered last comes last."""
+    grouped: dict[int, list[SavingsBalance]] = {aid: [] for aid in account_ids}
+    rows = db.scalars(
         select(SavingsBalance)
         .where(SavingsBalance.account_id.in_(account_ids))
         .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
     )
-    if on is not None:
-        stmt = stmt.where(SavingsBalance.as_of_date <= on)
-    # Ascending order, so the last snapshot seen per account is its anchor.
-    return {snap.account_id: snap for snap in db.scalars(stmt)}
+    for row in rows:
+        grouped[row.account_id].append(row)
+    return grouped
+
+
+def _anchor(snaps: list[SavingsBalance], on: date | None) -> SavingsBalance | None:
+    """The anchor: the latest snapshot on or before ``on`` (the latest of all
+    without it), or ``None`` when there is none."""
+    eligible = [s for s in snaps if on is None or s.as_of_date <= on]
+    return eligible[-1] if eligible else None
 
 
 def _movement(db: Session, account: Account, base: str, after: date, through: date | None) -> _Movement:
@@ -147,19 +154,32 @@ def balances(db: Session, accounts: Iterable[Account], on: date | None = None) -
     Accounts of another type, or with no anchor, are left out, so callers can show
     "no balance yet" rather than zero. Costs one snapshot query plus one indexed
     sum per account with an anchor."""
+    return balances_on_days(db, accounts, [on])[0]
+
+
+def balances_on_days(
+    db: Session, accounts: Iterable[Account], days: Sequence[date | None]
+) -> list[dict[int, Balance]]:
+    """``balances`` for each of ``days`` in turn (month ends for a chart, say),
+    loading the snapshots once."""
     tracked = {a.id: a for a in accounts if a.account_type in BALANCE_TYPES}
-    if not tracked:
-        return {}
+    snaps = _snapshots_by_account(db, list(tracked)) if tracked else {}
     base = settings_service.get_base_currency(db)
-    out: dict[int, Balance] = {}
-    for account_id, anchor in _anchors(db, list(tracked), on).items():
-        moved = _movement(db, tracked[account_id], base, anchor.as_of_date, on)
-        out[account_id] = Balance(
-            amount=(Decimal(anchor.balance) + moved.total).quantize(TWO_DP),
-            as_of=max(anchor.as_of_date, moved.last_date) if moved.last_date else anchor.as_of_date,
-            approximate=moved.approximate,
-            incomplete=moved.incomplete,
-        )
+    out: list[dict[int, Balance]] = []
+    for day in days:
+        found: dict[int, Balance] = {}
+        for account_id, account in tracked.items():
+            anchor = _anchor(snaps[account_id], day)
+            if anchor is None:
+                continue
+            moved = _movement(db, account, base, anchor.as_of_date, day)
+            found[account_id] = Balance(
+                amount=(Decimal(anchor.balance) + moved.total).quantize(TWO_DP),
+                as_of=max(anchor.as_of_date, moved.last_date) if moved.last_date else anchor.as_of_date,
+                approximate=moved.approximate,
+                incomplete=moved.incomplete,
+            )
+        out.append(found)
     return out
 
 
@@ -270,27 +290,22 @@ def carry_forward(db: Session, before: date) -> int:
     accounts = {
         a.id: a for a in db.scalars(select(Account).where(Account.account_type.in_(BALANCE_TYPES))).all()
     }
-    starts = dict(
-        db.execute(
-            select(SavingsBalance.account_id, func.min(SavingsBalance.as_of_date))
-            .where(SavingsBalance.account_id.in_(list(accounts)))
-            .group_by(SavingsBalance.account_id)
-        ).all()
-    )
     base = settings_service.get_base_currency(db)
+    snaps = _snapshots_by_account(db, list(accounts))
     written = 0
-    for account_id, anchor in _anchors(db, list(accounts), day).items():
-        if anchor.as_of_date == day:  # already a snapshot at the cutoff
+    for account_id, account in accounts.items():
+        anchor = _anchor(snaps[account_id], day)
+        if anchor is None or anchor.as_of_date == day:  # no balance yet, or already a snapshot at the cutoff
             continue
-        if _movement(db, accounts[account_id], base, starts[account_id], day).last_date is None:
+        if _movement(db, account, base, snaps[account_id][0].as_of_date, day).last_date is None:
             continue  # the purge deletes nothing that counts here
-        moved = _movement(db, accounts[account_id], base, anchor.as_of_date, day)
+        moved = _movement(db, account, base, anchor.as_of_date, day)
         db.add(
             SavingsBalance(
                 account_id=account_id,
                 as_of_date=day,
                 balance=(Decimal(anchor.balance) + moved.total).quantize(TWO_DP),
-                currency=accounts[account_id].currency,
+                currency=account.currency,
                 note=CARRIED_FORWARD_NOTE,
             )
         )
