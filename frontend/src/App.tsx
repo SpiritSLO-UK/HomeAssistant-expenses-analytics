@@ -423,6 +423,13 @@ function UnlockGate({ failedRecent = 0 }: Readonly<{ failedRecent?: number }>) {
   const [passphrase, setPassphrase] = useState("");
   const unlock = useMutation({
     mutationFn: () => unlockDatabase(passphrase),
+    onError: (error) => {
+      // Another session may have unlocked the database while this form was open.
+      if (error instanceof ApiError && error.status === 409) {
+        setPassphrase("");
+        qc.invalidateQueries({ queryKey: ["security-status"] });
+      }
+    },
     onSuccess: () => {
       setPassphrase("");
       qc.invalidateQueries(); // refetch status + all data now that we're unlocked

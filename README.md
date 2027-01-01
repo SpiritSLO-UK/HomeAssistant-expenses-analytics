@@ -502,7 +502,10 @@ you can verify it. Duplicate rows (and re-uploaded files) are detected and skipp
   database, export/import your config + library as JSON (categories, vendors with
   their aliases and default category, rules, and settings), **encrypted backups**
   (passphrase, AES-256-GCM), and optional **at-rest database encryption**
-  (SQLCipher; Linux / the add-on). Cloud backup *destinations* (G-Drive/S3/
+  (SQLCipher on Linux and in the add-on). When Home Assistant supplies groups,
+  only an HA administrator can unlock a locked database. Five failed attempts
+  in one minute pause further checks for everyone until the count drops below five.
+  Cloud backup *destinations* (G-Drive/S3/
   Backblaze) are still on the roadmap (backlog #15).
 - **Data retention:** Settings → Data retention (owner-only, off by default) -
   archive-then-purge windows per data type, an opt-in auto-purge, a dry-run
