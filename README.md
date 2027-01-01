@@ -190,8 +190,10 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   from two banks, leave it empty: the picker warns when the other account already
   has the opposite amount within 4 days. A `mark_transfer` rule can name the
   account too, so "ATM" withdrawals land in Cash on import; it never names the
-  row's own account or replaces one you chose, a merge re-points it, deleting
-  the account clears it, and the config export writes it as the account's name
+  row's own account or replaces one you chose, a row in a private account only
+  goes into a private account of the same owner, a merge re-points it (or clears
+  it if the account merged into has no balance), deleting the account clears it,
+  and the config export writes it as the account's name
   (an import maps it back by name, or drops it when no single account has that
   name). An account that only
   receives transfers counts as in use, so it can't be deleted as empty, and a

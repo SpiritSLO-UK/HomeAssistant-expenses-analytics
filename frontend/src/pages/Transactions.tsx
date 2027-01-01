@@ -1693,7 +1693,9 @@ function TransferField({ t }: Readonly<{ t: Transaction }>) {
     (a) => a.id !== t.account_id && BALANCE_TYPES.includes(a.account_type),
   );
   const target = choices.find((a) => a.id === t.transfer_account_id);
-  const hidden = t.transfer_account_id != null && accounts.isSuccess && target === undefined;
+  // A target that isn't a choice any more: named if the user can see it.
+  const other = t.transfer_account_id != null && accounts.isSuccess && target === undefined;
+  const otherName = accounts.data?.find((a) => a.id === t.transfer_account_id)?.name ?? "a private account";
   const opposite = t.amount.startsWith("-") ? t.amount.slice(1) : `-${t.amount}`;
   const twin = useQuery({
     queryKey: ["transactions", "transfer-twin", t.id, target?.id],
@@ -1734,7 +1736,7 @@ function TransferField({ t }: Readonly<{ t: Transaction }>) {
           onChange={(e) => set.mutate(e.target.value ? Number(e.target.value) : null)}
         >
           <option value="">none</option>
-          {hidden && <option value={t.transfer_account_id ?? ""}>a private account</option>}
+          {other && <option value={t.transfer_account_id ?? ""}>{otherName}</option>}
           {choices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
         </select>
         {target && match && (

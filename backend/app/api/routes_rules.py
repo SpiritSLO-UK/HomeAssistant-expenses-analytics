@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -36,7 +37,8 @@ def _validate_transfer_target(request: Request, db: Session, action_type: str | 
     if action_type != "mark_transfer" or not value:
         return
     scope = auth_service.visible_account_scope(request, db)
-    account = db.get(Account, int(value)) if value.isdigit() else None
+    # A plain id as merge and delete compare it (no "03", no non-ASCII digits).
+    account = db.get(Account, int(value)) if re.fullmatch(r"[1-9][0-9]*", value) else None
     if (
         account is None
         or (scope is not None and account.id not in scope)
@@ -87,9 +89,12 @@ def update_rule(
     existing = rule_service.get_rule(db, rule_id)
     if existing is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)
-    _validate_transfer_target(
-        request, db, data.get("action_type", existing.action_type), data.get("action_value", existing.action_value)
-    )
+    # Only a change to the action is checked, so toggling or reordering a rule
+    # never fails on a target chosen by someone else or changed since.
+    if "action_type" in data or "action_value" in data:
+        _validate_transfer_target(
+            request, db, data.get("action_type", existing.action_type), data.get("action_value", existing.action_value)
+        )
     rule = rule_service.update_rule(db, rule_id, data)
     if rule is None:
         raise HTTPException(status_code=404, detail=_NOT_FOUND)

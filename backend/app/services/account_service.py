@@ -209,7 +209,10 @@ def merge_account(
     # date that now has two or more snapshots, including dates both accounts had.
     review_service.resolve_for(db, item_type="account", item_id=source_id)
     balance_service.flag_same_dates(db, target_id, source_days)
-    rule_targets = _retarget_transfer_rules(db, source_id, target_id)
+    # A rule can't transfer into an account that doesn't track a balance.
+    rule_targets = _retarget_transfer_rules(
+        db, source_id, target_id if target.account_type in balance_service.BALANCE_TYPES else None
+    )
 
     # Audit before the source is deleted so the record survives even though the row
     # it describes will not (record() flushes into this same transaction).

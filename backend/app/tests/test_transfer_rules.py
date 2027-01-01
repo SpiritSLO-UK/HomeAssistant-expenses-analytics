@@ -10,6 +10,7 @@ from decimal import Decimal
 
 from sqlalchemy import delete, select
 
+from app.db.session import SessionLocal
 from app.models import Account, Rule, Transaction
 from app.services import account_service, backup_service, rule_service
 
@@ -25,8 +26,8 @@ def _member(client, uid: str, name: str) -> int:
     return uid_row
 
 
-def _account(db, name, account_type="current_account") -> int:
-    account = Account(name=name, account_type=account_type, currency="GBP")
+def _account(db, name, account_type="current_account", **kw) -> int:
+    account = Account(name=name, account_type=account_type, currency="GBP", **kw)
     db.add(account)
     db.flush()
     return account.id
@@ -89,6 +90,31 @@ def test_a_rule_leaves_a_target_chosen_by_hand(db):
     assert txn.transfer_account_id == savings
 
 
+def test_a_private_accounts_rows_only_go_into_the_same_owners_private_account(client):
+    # Rules run on everyone's imports: a household rule into household Cash must
+    # not move that balance with a member's private withdrawals.
+    client.get("/api/users/me")
+    _member(client, "ha-bob", "Bob")
+    bob_id = next(u["id"] for u in client.get("/api/users").json() if u["external_id"] == "ha-bob")
+    with SessionLocal() as db:
+        household_cash = _account(db, "Cash", "cash")
+        bobs_current = _account(db, "Bob current", owner_user_id=bob_id)
+        bobs_wallet = _account(db, "Bob wallet", "cash", owner_user_id=bob_id)
+        bobs_pot = _account(db, "Bob shared pot", "savings", owner_user_id=bob_id, is_shared=True)
+        household_current = _account(db, "Joint current")
+        for target, source, expected in (
+            (household_cash, household_current, household_cash),
+            (household_cash, bobs_current, None),  # private into household
+            (bobs_pot, bobs_current, None),  # private into the same owner's shared account
+            (bobs_wallet, bobs_current, bobs_wallet),  # private into the same owner's private one
+        ):
+            db.execute(delete(Rule))
+            _rule(db, target)
+            txn = _txn(db, source)
+            rule_service.apply_rules(db, txn)
+            assert (txn.is_transfer, txn.transfer_account_id) == (True, expected)
+
+
 def test_rule_routes_only_take_a_visible_balance_account_as_the_target(client):
     client.get("/api/users/me")  # headerless: the local owner
     _member(client, "ha-bob", "Bob")
@@ -106,6 +132,8 @@ def test_rule_routes_only_take_a_visible_balance_account_as_the_target(client):
 
     assert create(str(card)).status_code == 400
     assert create("99999").status_code == 400
+    assert create(f"0{cash}").status_code == 400  # not as merge and delete compare ids
+    assert create("²").status_code == 400
     assert create(str(private.json()["id"]), headers=alice).status_code == 400  # private to Bob
     assert create(None).status_code == 201  # the account is optional
     rule = create(str(cash))
@@ -114,6 +142,12 @@ def test_rule_routes_only_take_a_visible_balance_account_as_the_target(client):
 
     rule_id = rule.json()["id"]
     assert client.patch(f"/api/rules/{rule_id}", json={"action_value": str(card)}).status_code == 400
+
+    # Toggling or reordering doesn't re-check a target the caller can't see, or
+    # one that has stopped tracking a balance since.
+    assert client.patch(f"/api/accounts/{cash}", json={"account_type": "credit_card"}).status_code == 200
+    assert client.patch(f"/api/rules/{rule_id}", json={"enabled": False}, headers=alice).status_code == 200
+    assert client.patch(f"/api/rules/{rule_id}", json={"priority": 7}).status_code == 200
     assert client.patch(f"/api/rules/{rule_id}", json={"action_value": None}).status_code == 200
 
 
@@ -128,6 +162,16 @@ def test_merging_accounts_repoints_a_rules_target(db):
     db.refresh(other)
     assert rule.action_value == str(new_cash)
     assert other.action_value == str(new_cash)
+
+
+def test_merging_into_an_account_without_a_balance_clears_a_rules_target(db):
+    cash, card = _account(db, "Cash", "cash"), _account(db, "Card", "credit_card")
+    rule = _rule(db, cash)
+    db.commit()
+
+    account_service.merge_account(db, cash, card)
+    db.refresh(rule)
+    assert rule.action_value is None
 
 
 def test_deleting_an_account_clears_a_rules_target(db):
