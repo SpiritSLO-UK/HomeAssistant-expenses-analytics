@@ -205,6 +205,28 @@ def test_foreign_account_converts_other_rows_at_cached_rate_as_approximate(clien
     assert bal["incomplete"] is True
 
 
+def test_foreign_account_converts_a_third_currency_through_its_base_amount(client):
+    """A USD row in a EUR account, with GBP as base: the cache holds GBP pairs, not
+    USD to EUR, so the row's GBP base amount is converted into euros."""
+    with SessionLocal() as db:
+        fx_service.set_manual_rate(db, DEC_1, "GBP", "EUR", Decimal("0.85"))  # £0.85 per €1
+        euro = _account(db, name="Euro cash", currency="EUR")
+        _snap(db, euro, START, "100.00", currency="EUR")
+        _txn(db, euro, DEC_1, "-12.00", currency="USD", base_amount="-8.50")  # €10.00 at the 1 Dec rate
+        db.commit()
+    bal = _balance(client, euro)
+    assert Decimal(bal["amount"]) == Decimal("90.00")
+    assert bal["approximate"] is True
+    assert bal["incomplete"] is False
+
+    with SessionLocal() as db:
+        _txn(db, euro, DEC_1, "-3.00", currency="USD")  # no rate yet
+        db.commit()
+    bal = _balance(client, euro)
+    assert Decimal(bal["amount"]) == Decimal("90.00")
+    assert bal["incomplete"] is True
+
+
 def test_snapshot_only_savings_balance_is_unchanged(client):
     aid = client.post("/api/savings/accounts", json={"name": "ISA"}).json()["id"]
     for as_of, amount in (("2026-10-31", "1000"), ("2026-11-30", "1200")):

@@ -13,8 +13,8 @@ own currency:
 
 * a row in the account's currency counts as it is;
 * in a base-currency account, any other row counts at its stored ``base_amount``;
-* anything else is converted at the cached rate for its date, which marks the
-  balance *approximate*;
+* anything else has its ``base_amount`` converted into the account's currency at
+  the cached rate for its date, which marks the balance *approximate*;
 * a row with no rate is left out and marks the balance *incomplete* (mirroring a
   transaction's ``needs_rate``).
 
@@ -97,9 +97,9 @@ def _anchor(snaps: list[SavingsBalance], on: date | None) -> SavingsBalance | No
 
 def _movement(db: Session, account: Account, base: str, after: date, through: date | None) -> _Movement:
     """Counted transactions dated after ``after`` (and on or before ``through`` when
-    given), as one indexed sum per currency. Rows in a currency that needs a rate
-    for each date (a foreign row in a non-base account) are summed per date and
-    converted at that date's cached rate."""
+    given), as one indexed sum per currency. Rows that need a rate for each date
+    (any other currency in a non-base account) have their base amounts summed per
+    date and converted from the base currency at that date's cached rate."""
     window = [
         Transaction.account_id == account.id,
         Transaction.is_duplicate.is_(False),
@@ -122,6 +122,7 @@ def _movement(db: Session, account: Account, base: str, after: date, through: da
     total = Decimal("0")
     last_date: date | None = None
     approximate = incomplete = False
+    foreign: list[str] = []
     for currency, amount, base_amount, unconverted, latest in per_currency:
         last_date = latest if last_date is None else max(last_date, latest)
         if currency == account.currency:
@@ -130,18 +131,30 @@ def _movement(db: Session, account: Account, base: str, after: date, through: da
             total += base_amount or 0
             incomplete = incomplete or unconverted > 0
         else:
-            per_day = db.execute(
-                select(Transaction.transaction_date, func.sum(Transaction.amount))
-                .where(*window, Transaction.currency == currency)
-                .group_by(Transaction.transaction_date)
-            ).all()
-            for day, day_amount in per_day:
-                converted = fx_service.convert_amount(db, day_amount, currency, account.currency, day)
-                if converted is None:
-                    incomplete = True
-                else:
-                    total += converted
-                    approximate = True
+            foreign.append(currency)
+    if foreign:
+        # The rate cache holds base-currency pairs, so a direct pair such as USD to
+        # EUR is rarely there. Convert each day's base amounts into the account's
+        # currency instead, at that day's cached rate.
+        per_day = db.execute(
+            select(
+                Transaction.transaction_date,
+                func.sum(Transaction.base_amount),
+                func.count() - func.count(Transaction.base_amount),
+            )
+            .where(*window, Transaction.currency.in_(foreign))
+            .group_by(Transaction.transaction_date)
+        ).all()
+        for day, day_base, unconverted in per_day:
+            incomplete = incomplete or unconverted > 0
+            if day_base is None:  # nothing converted on this day
+                continue
+            converted = fx_service.convert_amount(db, day_base, base, account.currency, day)
+            if converted is None:
+                incomplete = True
+            else:
+                total += converted
+                approximate = True
     return _Movement(total, last_date, approximate, incomplete)
 
 

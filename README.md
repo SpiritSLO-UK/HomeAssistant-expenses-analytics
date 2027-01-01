@@ -163,8 +163,11 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   (duplicates left out; archived rows and transfers counted). Nothing derived is
   stored, so an edit or delete shows straight away. Each balance is in its
   account's currency: a foreign row counts at its base-currency amount in a
-  base-currency account, and otherwise at the cached rate for its date, which
-  marks the balance *approximate*. A row with no rate yet is left out and marks it
+  base-currency account, and otherwise that amount is converted into the
+  account's currency at the cached rate for its date (so a USD row in a EUR
+  account needs only the cached base-currency rates), which marks the balance
+  *approximate*.
+  A row with no rate yet is left out and marks it
   *incomplete*. An account with no balance entered shows
   none, never £0. `GET /api/accounts` returns it, and
   `/api/accounts/{id}/balances` lists, records and deletes the balances behind it:
