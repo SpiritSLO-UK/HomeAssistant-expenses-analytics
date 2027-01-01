@@ -267,6 +267,14 @@ def resolve_current_user(db: Session, request: Request) -> User:
         user = _create_user(db, ext_id, display, _groups_from_request(request))
     else:
         _refresh_identity(user, ext_id, display)
+        # Supervisor may have omitted groups on this admin's first visit.
+        if (
+            user.status == "pending"
+            and HA_ADMIN_GROUP in (_groups_from_request(request) or ())
+            and approved_owner_count(db) == 0
+        ):
+            user.role = "owner"
+            user.status = "approved"
 
     _touch_last_seen(user)
     return user

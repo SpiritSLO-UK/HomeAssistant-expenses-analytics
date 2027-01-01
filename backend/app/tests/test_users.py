@@ -145,6 +145,42 @@ def test_groups_header_non_admin_first_stays_pending_then_admin_is_owner(client)
     assert client.get("/api/transactions", headers=_hdr("ha-kid")).status_code == 403
 
 
+def test_pending_admin_becomes_first_owner_when_groups_return(client):
+    client.get("/api/users/me", headers=_groups("ha-kid", "system-users"))
+    pending = client.get("/api/users/me", headers=_hdr("ha-admin")).json()
+    assert pending["status"] == "pending"
+
+    headers = _groups("ha-admin", "system-users, system-admin")
+    admin = client.get("/api/users/me", headers=headers).json()
+    assert admin["id"] == pending["id"]
+    assert (admin["role"], admin["status"]) == ("owner", "approved")
+    # The promotion survives a later request without groups.
+    assert client.get("/api/users", headers=_hdr("ha-admin")).status_code == 200
+
+
+def test_pending_non_admin_stays_pending_without_an_owner(client):
+    headers = _groups("ha-kid", "system-users")
+    client.get("/api/users/me", headers=headers)
+    for returning in (headers, _hdr("ha-kid")):
+        user = client.get("/api/users/me", headers=returning).json()
+        assert (user["role"], user["status"]) == ("member", "pending")
+
+
+def test_pending_admin_stays_pending_when_an_owner_exists(client):
+    client.get("/api/users/me", headers=_groups("ha-owner", "system-admin"))
+    client.get("/api/users/me", headers=_hdr("ha-admin"))
+    user = client.get("/api/users/me", headers=_groups("ha-admin", "system-admin")).json()
+    assert (user["role"], user["status"]) == ("member", "pending")
+
+
+def test_pending_local_user_ignores_admin_header_when_trust_is_off(client, monkeypatch):
+    client.get("/api/users/me", headers=_groups("ha-kid", "system-users"))
+    monkeypatch.setattr(auth_service.settings, "trust_proxy_headers", False)
+    client.get("/api/users/me")
+    user = client.get("/api/users/me", headers=_groups("ha-admin", "system-admin")).json()
+    assert (user["role"], user["status"]) == ("member", "pending")
+
+
 def test_no_groups_header_first_user_is_owner_as_before(client):
     """Standalone, or Supervisor older than 2026.10.4: the first user ever seen is
     the owner, exactly as before."""
