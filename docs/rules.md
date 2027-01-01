@@ -76,7 +76,7 @@ catch-alls, so the specific one wins.
 | `set_category` | assign a category | category id |
 | `set_project` | assign a project | project id |
 | `set_country` | tag the spend location (for the spend-by-location map) | ISO alpha-2, e.g. `ES` |
-| `mark_transfer` | flag as a transfer (excluded from spend/income) | - |
+| `mark_transfer` | flag as a transfer (excluded from spend/income); with an account, also name it as the other side, whose running balance moves the opposite way. Skipped when it's the row's own account or the row already names one | optional account id (exported as the account's name) |
 | `mark_income` | flag as income | - |
 | `require_review` | send to the review queue | - |
 | `mark_subscription` | record the transaction as a subscription (creates a *possible* subscription for its vendor/name, which the recurring-payment detector later confirms) | - |
@@ -100,6 +100,12 @@ catch-alls, so the specific one wins.
 - Condition: `description_contains` = `payment thank you`
 - Action: `mark_transfer`
 - Keeps internal money movement out of your spend/income totals.
+
+**3b - Cash withdrawals into your Cash account.**
+- Condition: `description_contains` = `atm`
+- Action: `mark_transfer` into *Cash*
+- The withdrawal stays on the bank account and its amount is added to Cash's
+  balance, with no extra transaction and no change to spending.
 
 **4 - Salary as income.**
 - Condition: `amount_between` = `2000,5000` (or `description_contains` = `acme payroll`)

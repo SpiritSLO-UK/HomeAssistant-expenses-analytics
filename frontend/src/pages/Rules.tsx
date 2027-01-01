@@ -1,15 +1,18 @@
 import { useState } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BALANCE_TYPES,
   RULE_ACTION_TYPES,
   RULE_CONDITION_TYPES,
   createRule,
   deleteRule,
+  listAccounts,
   listCategories,
   listRules,
   listVendors,
   testRule,
   updateRule,
+  type Account,
   type Category,
   type Rule,
   type RuleTestResult,
@@ -19,18 +22,24 @@ import { useServerState } from "../lib/useServerState";
 import { useConfirm } from "../components/dialogs";
 
 const NO_VALUE_ACTIONS = new Set([
-  "mark_transfer",
   "mark_income",
   "mark_subscription",
   "require_review",
   "block_cloud_ai",
 ]);
 
+// mark_transfer takes an optional account to transfer into (#571); every other
+// action with a value needs one.
+const valueMissing = (actionType: string, value: string) =>
+  !NO_VALUE_ACTIONS.has(actionType) && actionType !== "mark_transfer" && !value;
+
 export default function Rules() {
   const qc = useQueryClient();
   const rules = useQuery({ queryKey: ["rules"], queryFn: listRules });
   const categories = useQuery({ queryKey: ["categories"], queryFn: listCategories });
   const vendors = useQuery({ queryKey: ["vendors"], queryFn: listVendors });
+  const accounts = useQuery({ queryKey: ["accounts"], queryFn: listAccounts });
+  const transferTargets = accounts.data?.filter((a) => BALANCE_TYPES.includes(a.account_type));
 
   const [conditionType, setConditionType] = useState<string>("description_contains");
   const [conditionValue, setConditionValue] = useState("");
@@ -138,6 +147,10 @@ export default function Rules() {
       return `→ vendor: ${v?.canonical_name ?? r.action_value}`;
     }
     if (r.action_type === "set_country") return `→ country: ${r.action_value}`;
+    if (r.action_type === "mark_transfer" && r.action_value) {
+      const a = accounts.data?.find((x) => String(x.id) === r.action_value);
+      return `→ mark transfer into: ${a?.name ?? "an account you can't see"}`;
+    }
     return `→ ${r.action_type.replace(/_/g, " ")}` + (r.action_value ? `: ${r.action_value}` : "");
   }
 
@@ -163,7 +176,7 @@ export default function Rules() {
 
   const editSaveDisabled =
     !editConditionValue ||
-    (!NO_VALUE_ACTIONS.has(editActionType) && !editActionValue) ||
+    valueMissing(editActionType, editActionValue) ||
     update.isPending;
 
   return (
@@ -192,6 +205,7 @@ export default function Rules() {
             onActionValue={setActionValue}
             categories={categories.data}
             vendors={vendors.data}
+            accounts={transferTargets}
           />
           <label className="muted">prio <input type="number" style={{ width: 70 }} value={priority} onChange={(e) => setPriority(Number(e.target.value))} /></label>
         </div>
@@ -202,7 +216,7 @@ export default function Rules() {
           <button
             type="button"
             className="btn"
-            disabled={!conditionValue || (!NO_VALUE_ACTIONS.has(actionType) && !actionValue) || create.isPending}
+            disabled={!conditionValue || valueMissing(actionType, actionValue) || create.isPending}
             onClick={() => create.mutate()}
           >
             Create rule
@@ -242,6 +256,7 @@ export default function Rules() {
               onActionValue={setEditActionValue}
               categories={categories.data}
               vendors={vendors.data}
+              accounts={transferTargets}
             />
           </div>
           <div className="form-row" style={{ marginTop: 8 }}>
@@ -404,17 +419,19 @@ interface RuleFieldsProps {
   onActionValue: (v: string) => void;
   categories: Category[] | undefined;
   vendors: Vendor[] | undefined;
+  accounts: Account[] | undefined; // accounts a transfer can go into
 }
 
 // Shared "If <condition> then <action>" selectors + value inputs, used by both the
 // create-rule form and the edit-rule form so the two stay in lockstep.
 function RuleFields(props: RuleFieldsProps) {
-  const { conditionType, actionType, actionValue, categories, vendors } = props;
+  const { conditionType, actionType, actionValue, categories, vendors, accounts } = props;
   const showFreeValue =
     !NO_VALUE_ACTIONS.has(actionType) &&
     actionType !== "set_category" &&
     actionType !== "set_vendor" &&
-    actionType !== "set_country";
+    actionType !== "set_country" &&
+    actionType !== "mark_transfer";
   return (
     <>
       <span className="muted">If</span>
@@ -444,6 +461,12 @@ function RuleFields(props: RuleFieldsProps) {
         <select value={actionValue} onChange={(e) => props.onActionValue(e.target.value)}>
           <option value="">choose vendor…</option>
           {vendors?.map((v) => <option key={v.id} value={v.id}>{v.canonical_name}</option>)}
+        </select>
+      )}
+      {actionType === "mark_transfer" && (
+        <select aria-label="Transfer into" value={actionValue} onChange={(e) => props.onActionValue(e.target.value)}>
+          <option value="">into no account in particular</option>
+          {accounts?.map((a) => <option key={a.id} value={a.id}>into {a.name}</option>)}
         </select>
       )}
       {actionType === "set_country" && (
@@ -476,7 +499,7 @@ const ACTION_HELP: { type: string; what: string }[] = [
   { type: "set_vendor", what: "tag it with a vendor" },
   { type: "set_project", what: "assign it to a project" },
   { type: "set_country", what: "tag its spend location (ISO alpha-2, e.g. ES) for the location map" },
-  { type: "mark_transfer", what: "flag it as a transfer (excluded from spend)" },
+  { type: "mark_transfer", what: "flag it as a transfer (excluded from spend), optionally naming your other account, whose balance then moves the opposite way (an ATM withdrawal into Cash)" },
   { type: "mark_income", what: "flag it as income" },
   { type: "mark_subscription", what: "flag it as a recurring subscription" },
   { type: "require_review", what: "send it to the Review Queue to check" },

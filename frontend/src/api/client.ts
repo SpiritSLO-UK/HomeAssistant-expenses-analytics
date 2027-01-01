@@ -316,6 +316,7 @@ export interface Transaction {
   project_id: number | null;
   is_split: boolean;
   is_transfer: boolean;
+  transfer_account_id?: number | null; // the other account in a transfer between own accounts
   is_income: boolean;
   is_duplicate: boolean;
   needs_review: boolean;
@@ -341,6 +342,7 @@ export interface TransactionFilters {
   date_to?: string;
   amount_min?: string;
   amount_max?: string;
+  account_id?: number;
   category_id?: number;
   vendor_id?: number;
   project_id?: number;

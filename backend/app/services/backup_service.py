@@ -17,6 +17,7 @@ import shutil
 import sqlite3
 import tempfile
 import time
+from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -26,8 +27,9 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import session as dbsession
 from app.logging import get_logger
-from app.models import Category, Project, Rule, Setting, Vendor, VendorAlias
+from app.models import Account, Category, Project, Rule, Setting, Vendor, VendorAlias
 from app.services import settings_service
+from app.services.balance_service import BALANCE_TYPES
 
 logger = get_logger(__name__)
 
@@ -312,7 +314,7 @@ def prune_backups(db: Session) -> dict:
 # which is meaningless on another instance. The two maps below name the rule
 # condition/action types whose stored value is a local row id that must therefore
 # be translated to a name on export and back to a local id on import. Everything
-# else (merchant_contains, amount_between, set_country, mark_transfer, ...) carries
+# else (merchant_contains, amount_between, set_country, ...) carries
 # a literal value that is already portable, so it passes through untouched. Keeping
 # them as one discriminator each keeps export and import symmetric.
 _RULE_REF_CONDITIONS: dict[str, str] = {
@@ -324,6 +326,11 @@ _RULE_REF_ACTIONS: dict[str, str] = {
     "set_category": "category",
     "set_project": "project",
 }
+# ``mark_transfer`` has an optional account as its value (GitHub #571), kept apart
+# from the map above because a missing one doesn't skip the rule: it exports as
+# the account's name, and imports back by name or is dropped, so the rule still
+# marks transfers but never lands on the wrong account.
+_TRANSFER_ACTION = "mark_transfer"
 
 
 def _ref_id_to_name(name_by_id: dict[int, str], value: str | None) -> str | None:
@@ -352,6 +359,8 @@ def _export_rule(rule: Rule, ref_names: dict[str, dict[int, str]]) -> dict:
     act_kind = _RULE_REF_ACTIONS.get(rule.action_type)
     if act_kind is not None:
         action_value = _ref_id_to_name(ref_names[act_kind], rule.action_value)
+    elif rule.action_type == _TRANSFER_ACTION:
+        action_value = _ref_id_to_name(ref_names["account"], rule.action_value)
 
     return {
         "name": rule.name,
@@ -383,6 +392,7 @@ def export_config(db: Session) -> dict:
         "category": category_name_by_id,
         "vendor": {v.id: v.canonical_name for v in vendors},
         "project": {p.id: p.name for p in db.scalars(select(Project)).all()},
+        "account": {a.id: a.name for a in db.scalars(select(Account)).all()},
     }
     return {
         "version": "0.2",
@@ -510,6 +520,11 @@ def _import_rules(
         "vendor": {v.canonical_name: v.id for v in db.scalars(select(Vendor)).all()},
         "project": {p.name: p.id for p in db.scalars(select(Project)).all()},
     }
+    # A transfer target maps back only to an account whose name no other
+    # balance-tracking account shares, so it can't land on the wrong one.
+    targets = db.scalars(select(Account).where(Account.account_type.in_(BALANCE_TYPES))).all()
+    name_counts = Counter(a.name for a in targets)
+    transfer_ids = {a.name: a.id for a in targets if name_counts[a.name] == 1}
 
     for entry in data.get("rules", []):
         name = entry["name"]
@@ -533,6 +548,9 @@ def _import_rules(
                 skipped_names.append(name)
                 continue
             action_value = str(resolved)
+        elif entry["action_type"] == _TRANSFER_ACTION and action_value is not None:
+            target_id = transfer_ids.get(action_value)
+            action_value = str(target_id) if target_id is not None else None
 
         db.add(
             Rule(
