@@ -8,6 +8,10 @@ when the bank row carries a Curve marker, flag-but-keep when it doesn't.
 
 from __future__ import annotations
 
+from decimal import Decimal
+
+import pytest
+
 # Real Curve app export: positive funding-card amounts (spend), Card Name column.
 CURVE_EXPORT = (
     b"Export For,Date (YYYY-MM-DD as UTC),Time (HH:MM:SS as UTC),Merchant,"
@@ -175,3 +179,52 @@ def test_real_barclaycard_crv_rows_dedup_against_curve(client):
     confirm = client.post(f"/api/imports/{preview['import_id']}/confirm").json()
     assert confirm["report"]["duplicates"] == 1  # Crv*Lidl skipped
     assert confirm["report"]["new"] == 2  # Amazon + the bill payment
+
+
+# --- running balances: a Curve row counts on its funding account (#571) -----
+
+BANK_WITH_CURVE_SETTLEMENT = (
+    b"Number,Date,Account,Amount,Subcategory,Memo\n"
+    b"1,21/07/2025,20-11-22 12345678,-3.69,Groceries,CRV*KWIK SAVE\n"  # the Curve spend again
+    b"2,25/07/2025,20-11-22 12345678,-12.00,Groceries,Tesco\n"
+)
+
+
+def _with_starting_balances(client) -> tuple[int, int]:
+    """Barclays and a Curve card typed so it could get a balance, £100 each from 19 Jul."""
+    curve = _make_account(client, "Curve", "debit_card")
+    barclays = _make_account(client, "Barclays", "current_account")
+    for account_id in (curve, barclays):
+        res = client.post(f"/api/accounts/{account_id}/balances", json={"as_of_date": "2025-07-19", "balance": "100"})
+        assert res.status_code == 201, res.text
+    return curve, barclays
+
+
+def _balance(client, account_id) -> Decimal:
+    accounts = client.get("/api/accounts").json()
+    return Decimal(next(a for a in accounts if a["id"] == account_id)["balance"]["amount"])
+
+
+@pytest.mark.parametrize("curve_first", [True, False])
+def test_curve_spend_counts_once_on_the_funding_account_in_either_import_order(client, curve_first):
+    curve, barclays = _with_starting_balances(client)
+    client.put("/api/imports/funding-links", json={"label": CURVE_LABEL, "account_id": barclays})
+    imports = [
+        ("curve.csv", CURVE_EXPORT, curve, None),
+        ("barclays.csv", BANK_WITH_CURVE_SETTLEMENT, barclays, "barclays_csv"),
+    ]
+    for filename, content, account_id, parser_id in imports if curve_first else imports[::-1]:
+        _import(client, filename, content, account_id, parser_id)
+    # Kwik Save 3.69 (whichever copy was kept), Costa 3.85 (Curve only) and Tesco 12.00.
+    assert _balance(client, barclays) == Decimal("80.46")
+    assert _balance(client, curve) == Decimal("100.00")  # never on Curve itself
+
+
+def test_curve_rows_with_an_unlinked_label_count_nowhere(client):
+    curve, barclays = _with_starting_balances(client)
+    _import(client, "curve.csv", CURVE_EXPORT, curve)
+    assert _balance(client, curve) == Decimal("100.00")
+    assert _balance(client, barclays) == Decimal("100.00")
+    # Linking the label later moves them onto the funding account, worked out on read.
+    client.put("/api/imports/funding-links", json={"label": CURVE_LABEL, "account_id": barclays})
+    assert _balance(client, barclays) == Decimal("92.46")
