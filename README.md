@@ -154,6 +154,17 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   savings account's latest balance or be tracked by hand. Goals with a recent
   deposit history also show a **deposit-rate forecast** with an estimated
   **time-to-goal**.
+- **Account balances** *(in progress, API only so far)* - current, debit-card,
+  cash, savings and "other" accounts get a running balance, worked out when it's
+  read: the latest balance you entered plus every transaction dated after it
+  (duplicates left out; archived rows and transfers counted). Nothing derived is
+  stored, so an edit or delete shows straight away. Each balance is in its
+  account's currency: a foreign row counts at its base-currency amount in a
+  base-currency account, and otherwise at the cached rate for its date, which
+  marks the balance *approximate*. A row with no rate yet is left out and marks it
+  *incomplete*. An account with no balance entered shows
+  none, never £0. `GET /api/accounts` returns it today; entering balances for every
+  one of these account types and an Accounts page column follow.
 - **Investments & pensions** - track investment platforms and pensions: record a
   **value** from a statement (best for pensions, with a growth sparkline) or add
   **holdings** (units of a ticker with an average cost and a last price) to see
