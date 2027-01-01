@@ -224,8 +224,9 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   HA user can open the panel (they don't need to be an HA administrator). The
   first HA administrator to open it becomes the **owner/administrator** (on a
   Supervisor older than 2026.10.4 it's simply the first person, so open it
-  yourself first); anyone else appears **pending** and sees nothing until the
-  owner approves them. Roles are *owner* (admin), *member*
+  yourself first). If there is no owner and your admin account is **pending**,
+  reopen the panel once Supervisor can report your admin group. Everyone else
+  stays **pending** until the owner approves them. Roles are *owner* (admin), *member*
   (read/write), *viewer* (read-only), and *child* (allowance-only). Read-only
   roles can't change anything, and the last owner can't be removed. (Standalone,
   with no HA in front, it runs single-user exactly as before.) The **general

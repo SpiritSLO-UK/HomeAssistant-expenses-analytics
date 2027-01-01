@@ -115,6 +115,9 @@ behave exactly as before.
   owner approves them.
 - **Last-owner guard.** The household's last active owner can't be demoted,
   disabled or deleted (you can never lock yourself out of administration).
+- **Recovering an ownerless install.** If the first administrator arrived without
+  a groups header and is pending, the app promotes them on their next request
+  with a trusted `system-admin` group, provided there is still no approved owner.
 - **Optional MFA (TOTP).** Per user, off by default. When on, a 6-digit code is
   required to open the app (a per-device session token, hashed in the DB -
   HMAC-SHA256 keyed on the app key when one is set, otherwise plain SHA-256 -
