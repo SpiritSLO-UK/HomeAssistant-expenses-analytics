@@ -163,8 +163,14 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   base-currency account, and otherwise at the cached rate for its date, which
   marks the balance *approximate*. A row with no rate yet is left out and marks it
   *incomplete*. An account with no balance entered shows
-  none, never £0. `GET /api/accounts` returns it today; entering balances for every
-  one of these account types and an Accounts page column follow.
+  none, never £0. `GET /api/accounts` returns it, and
+  `/api/accounts/{id}/balances` lists, records and deletes the balances behind it:
+  the first is the starting balance (one "counting from 1 Dec" is recorded for 30
+  Nov) and later ones are checks. A check that disagrees wins, and the gap is
+  shown on it as an *unexplained difference* that clears once the missing
+  transaction is added. Entering a second balance for the same date files a Review
+  Queue item (with no amounts in it); keeping one deletes the other and resolves
+  it. An Accounts page column follows.
 - **Investments & pensions** - track investment platforms and pensions: record a
   **value** from a statement (best for pensions, with a growth sparkline) or add
   **holdings** (units of a ticker with an average cost and a last price) to see

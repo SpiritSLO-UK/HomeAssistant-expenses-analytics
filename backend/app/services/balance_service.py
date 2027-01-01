@@ -21,6 +21,12 @@ own currency:
 Only ``BALANCE_TYPES`` get a balance: liabilities wait for the net-worth work, and
 investments and pensions keep their valuations. An account with no snapshot has
 no balance, never an invented zero.
+
+The first snapshot is the starting balance; later ones are checks. A check that
+disagrees wins, and the gap from "previous snapshot + transactions" is shown on it
+as an unexplained difference, worked out on read so adding the missing
+transaction clears it. A second snapshot on a date that already has one files a
+Review Queue item; the user keeps one, or deletes one by hand, to resolve it.
 """
 
 from __future__ import annotations
@@ -34,10 +40,14 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.models import Account, SavingsBalance, Transaction
-from app.services import fx_service, settings_service
+from app.services import fx_service, review_service, settings_service
 
 BALANCE_TYPES = frozenset({"current_account", "debit_card", "cash", "savings", "other"})
 TWO_DP = Decimal("0.01")
+# One review item per account and shared date. Every user sees the Review Queue,
+# so the item names no amount and no account; the balances panel it leads to
+# applies the usual visibility check.
+SAME_DATE_REASON = "same_date_balances"
 
 
 @dataclass(frozen=True)
@@ -145,3 +155,98 @@ def balances(db: Session, accounts: Iterable[Account], on: date | None = None) -
             incomplete=moved.incomplete,
         )
     return out
+
+
+# --- Snapshots ---------------------------------------------------------------
+
+
+def snapshots(db: Session, account: Account) -> list[tuple[SavingsBalance, Decimal | None]]:
+    """The account's snapshots, oldest first (the one entered last comes last on a
+    shared date), each with its unexplained difference: its balance minus the
+    previous snapshot plus the counted transactions between them. The first, the
+    starting balance, has none."""
+    rows = db.scalars(
+        select(SavingsBalance)
+        .where(SavingsBalance.account_id == account.id)
+        .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
+    ).all()
+    base = settings_service.get_base_currency(db)
+    out: list[tuple[SavingsBalance, Decimal | None]] = []
+    previous: SavingsBalance | None = None
+    for row in rows:
+        difference = None
+        if previous is not None:
+            moved = _movement(db, account, base, previous.as_of_date, row.as_of_date)
+            difference = (Decimal(row.balance) - Decimal(previous.balance) - moved.total).quantize(TWO_DP)
+        out.append((row, difference))
+        previous = row
+    return out
+
+
+def _on_date(db: Session, account_id: int, day: date) -> list[SavingsBalance]:
+    return list(
+        db.scalars(
+            select(SavingsBalance)
+            .where(SavingsBalance.account_id == account_id, SavingsBalance.as_of_date == day)
+            .order_by(SavingsBalance.id)
+        ).all()
+    )
+
+
+def _same_date_reason(day: date) -> str:
+    return f"{SAME_DATE_REASON}:{day.isoformat()}"
+
+
+def record_snapshot(
+    db: Session, account: Account, *, as_of: date, balance: Decimal, note: str | None = None
+) -> SavingsBalance:
+    """Record the account's balance at the end of ``as_of``. If that date already
+    has a snapshot, file a Review Queue item for the account; until the user keeps
+    one, the one entered last is the anchor."""
+    row = SavingsBalance(
+        account_id=account.id,
+        as_of_date=as_of,
+        balance=Decimal(balance).quantize(TWO_DP),
+        currency=account.currency,
+        note=(note or None),
+    )
+    db.add(row)
+    db.flush()
+    if len(_on_date(db, account.id, as_of)) > 1:
+        review_service.add(
+            db,
+            item_type="account",
+            item_id=account.id,
+            reason=_same_date_reason(as_of),
+            suggested_action=(
+                f"Two balances were entered for {as_of.day} {as_of:%b %Y}. The one entered last counts; "
+                "open the account's balances to keep the right one."
+            ),
+        )
+    db.commit()
+    db.refresh(row)
+    return row
+
+
+def delete_snapshot(db: Session, snapshot: SavingsBalance) -> None:
+    """Delete a snapshot, so the previous one is the anchor again. Resolves the
+    same-date review item once its date has a single snapshot left."""
+    account_id, day = snapshot.account_id, snapshot.as_of_date
+    db.delete(snapshot)
+    db.flush()
+    if len(_on_date(db, account_id, day)) <= 1:
+        review_service.resolve_for(db, item_type="account", item_id=account_id, reason=_same_date_reason(day))
+    db.commit()
+
+
+def keep_snapshot(db: Session, snapshot: SavingsBalance) -> int:
+    """Keep this snapshot: delete the account's others on the same date and resolve
+    the review item. Returns how many were deleted."""
+    others = [s for s in _on_date(db, snapshot.account_id, snapshot.as_of_date) if s.id != snapshot.id]
+    for other in others:
+        db.delete(other)
+    review_service.resolve_for(
+        db, item_type="account", item_id=snapshot.account_id, reason=_same_date_reason(snapshot.as_of_date)
+    )
+    db.commit()
+    return len(others)

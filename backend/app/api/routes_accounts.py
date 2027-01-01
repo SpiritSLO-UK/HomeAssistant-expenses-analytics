@@ -16,14 +16,16 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.models import Account, User
+from app.models import Account, SavingsBalance, User
 from app.schemas.accounts import (
     ACCOUNT_TYPES,
     AccountCreate,
     AccountMerge,
     AccountOut,
+    AccountSnapshotOut,
     AccountUpdate,
 )
+from app.schemas.savings import BalanceCreate
 from app.services import account_service, auth_service, balance_service
 from app.services.auth_service import get_current_user
 
@@ -197,3 +199,85 @@ def merge_account(
     if target is None:
         raise HTTPException(status_code=404, detail=_ACCOUNT_NOT_FOUND)
     return _to_dict(target, _owner_names(db), account_service.accounts_in_use(db), _balances(db, user, [target]))
+
+
+# --- Balance snapshots (GitHub #571) -------------------------------------------
+
+_BALANCE_RESPONSES: dict[int | str, dict] = {
+    400: {"description": "This account type doesn't track a balance"},
+    404: {"description": "Not found"},
+}
+
+
+def _balance_account(request: Request, db: Session, account_id: int) -> Account:
+    """The account behind a balance route: 404 when unknown or hidden from the
+    caller (including a savings account for a member blocked from Savings), 400
+    when its type doesn't track a balance."""
+    account = db.get(Account, account_id)
+    scope = auth_service.visible_account_scope(request, db)
+    if account is None or (scope is not None and account_id not in scope):
+        raise HTTPException(status_code=404, detail=_ACCOUNT_NOT_FOUND)
+    if account.account_type == "savings" and _savings_blocked(get_current_user(request, db)):
+        raise HTTPException(status_code=404, detail=_ACCOUNT_NOT_FOUND)
+    if account.account_type not in balance_service.BALANCE_TYPES:
+        raise HTTPException(status_code=400, detail="This account type doesn't track a balance.")
+    return account
+
+
+def _account_snapshot(db: Session, account: Account, balance_id: int) -> SavingsBalance:
+    snapshot = db.get(SavingsBalance, balance_id)
+    if snapshot is None or snapshot.account_id != account.id:
+        raise HTTPException(status_code=404, detail="Balance not found")
+    return snapshot
+
+
+def _snapshot_dicts(db: Session, account: Account) -> list[dict]:
+    return [
+        {"id": row.id, "as_of_date": row.as_of_date, "balance": row.balance, "note": row.note, "difference": diff}
+        for row, diff in balance_service.snapshots(db, account)
+    ]
+
+
+@router.get("/{account_id}/balances", response_model=list[AccountSnapshotOut], responses=_BALANCE_RESPONSES)
+def list_balances(account_id: int, request: Request, db: Annotated[Session, Depends(get_db)]) -> list[dict]:
+    """The account's balance snapshots, oldest first, each check with its
+    unexplained difference."""
+    return _snapshot_dicts(db, _balance_account(request, db, account_id))
+
+
+@router.post(
+    "/{account_id}/balances", response_model=AccountSnapshotOut, status_code=201, responses=_BALANCE_RESPONSES
+)
+def record_balance(
+    account_id: int, payload: BalanceCreate, request: Request, db: Annotated[Session, Depends(get_db)]
+) -> dict:
+    """Record the balance at the end of ``as_of_date``: the starting balance if it's
+    the first, otherwise a check. A start "counting from 1 Dec" is sent as 30 Nov.
+    A second balance on a date files a Review Queue item for the account."""
+    account = _balance_account(request, db, account_id)
+    row = balance_service.record_snapshot(
+        db, account, as_of=payload.as_of_date, balance=payload.balance, note=payload.note
+    )
+    return next(s for s in _snapshot_dicts(db, account) if s["id"] == row.id)
+
+
+@router.delete("/{account_id}/balances/{balance_id}", responses=_BALANCE_RESPONSES)
+def delete_balance(
+    account_id: int, balance_id: int, request: Request, db: Annotated[Session, Depends(get_db)]
+) -> dict:
+    """Delete a snapshot (how a wrong start is fixed); the previous one becomes the
+    anchor again."""
+    account = _balance_account(request, db, account_id)
+    balance_service.delete_snapshot(db, _account_snapshot(db, account, balance_id))
+    return {"deleted": True, "id": balance_id}
+
+
+@router.post("/{account_id}/balances/{balance_id}/keep", responses=_BALANCE_RESPONSES)
+def keep_balance(
+    account_id: int, balance_id: int, request: Request, db: Annotated[Session, Depends(get_db)]
+) -> dict:
+    """Keep this snapshot where two share a date: delete the others on that date
+    and resolve the review item."""
+    account = _balance_account(request, db, account_id)
+    deleted = balance_service.keep_snapshot(db, _account_snapshot(db, account, balance_id))
+    return {"kept": balance_id, "deleted": deleted}
