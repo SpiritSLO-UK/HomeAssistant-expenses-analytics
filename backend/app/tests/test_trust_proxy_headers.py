@@ -90,9 +90,9 @@ def test_configured_proxy_can_forward_identity(client, monkeypatch):
     assert client.get("/api/users/me", headers=_hdr("ha-alice")).json()["display_name"] == _LOCAL_DISPLAY
 
 
-def test_only_supervisor_is_trusted_by_default(monkeypatch):
+def test_standalone_trusts_no_peer_by_default_and_rejects_wildcards(monkeypatch):
     monkeypatch.delenv("HAFI_TRUSTED_PROXY_IPS")
-    assert Settings(_env_file=None).trusted_proxy_ips == ["172.30.32.2"]
+    assert Settings(_env_file=None).trusted_proxy_ips == []
     monkeypatch.setenv("HAFI_TRUSTED_PROXY_IPS", '["*"]')
     with pytest.raises(ValueError):
         Settings(_env_file=None)

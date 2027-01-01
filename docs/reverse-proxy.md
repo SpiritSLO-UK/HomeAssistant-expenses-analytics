@@ -28,9 +28,10 @@ app over HTTPS whenever it's reachable beyond `localhost`.
 
 ## Configure trusted identity headers
 
-**Upgrading an authenticating proxy?** Only the Supervisor (`172.30.32.2`)
-is trusted by default. Set these variables on the app before upgrading,
-replacing the example addresses with your proxy's direct TCP addresses.
+**Upgrading an authenticating proxy?** Standalone trusts no peer by default.
+The add-on trusts only the Supervisor (`172.30.32.2`). Set these variables on
+your standalone app before upgrading, replacing the example addresses with
+your proxy's direct TCP addresses.
 
 ```dotenv
 HAFI_TRUST_PROXY_HEADERS=true
@@ -38,10 +39,10 @@ HAFI_TRUSTED_PROXY_IPS=["192.0.2.7","2001:db8::7"]
 HAFI_BEHIND_INGRESS=true
 ```
 
-- Use a JSON array of individual IP addresses. The list replaces the default.
-  In Docker use the address the app sees on its private network. Give the
-  proxy a stable address and avoid a shared gateway that also carries direct
-  client traffic. `X-Forwarded-For` cannot establish trust.
+- Use a JSON array of individual IP addresses. In Docker use the address the
+  app sees on its private network. Give the proxy a stable address and avoid
+  a shared gateway that also carries direct client traffic. `X-Forwarded-For`
+  cannot establish trust.
 - Authenticate each user and remove all client-supplied `X-Remote-User-*`
   headers. Set a stable `X-Remote-User-Id` and supply name, display name and
   groups only from your authentication system. With both switches on, the app

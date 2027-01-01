@@ -67,7 +67,7 @@ docker compose up -d              # Compose reads ./.env automatically
 | `HAFI_PRIVACY_MODE` | `strict_local` | AI posture: `strict_local` / `no_ai` = off; `local_llm` = local endpoint; `cloud_manual` = cloud, approve each request; `cloud_auto` = cloud, automatic. |
 | `HAFI_LOG_LEVEL` | `INFO` | `DEBUG` / `INFO` / `WARNING` / `ERROR`. Also editable at runtime in Settings. |
 | `HAFI_TRUST_PROXY_HEADERS` | `true` | Accept identity headers only from trusted peers. See below. |
-| `HAFI_TRUSTED_PROXY_IPS` | `["172.30.32.2"]` | JSON array of direct proxy IP addresses. |
+| `HAFI_TRUSTED_PROXY_IPS` | `[]` | JSON array of direct proxy IP addresses. |
 | `HAFI_BEHIND_INGRESS` | `false` | Require an identity from a trusted proxy when header trust is on. |
 | `HAFI_MQTT_ENABLED` | `false` | Publish finance sensors over MQTT (with `HAFI_MQTT_HOST` / `_PORT` / `_USERNAME` / `_PASSWORD`). |
 | `HAFI_OCR_ENABLED` | `false` | Local receipt/scanned-statement OCR (Tesseract; bundled in the image). |

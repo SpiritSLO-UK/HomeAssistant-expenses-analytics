@@ -54,7 +54,7 @@ See [reverse-proxy.md](reverse-proxy.md) for standalone setup and upgrade steps.
 | Variable | Default | Description |
 |----------|---------|-------------|
 | `HAFI_TRUST_PROXY_HEADERS` | `true` | Accept `X-Remote-User-*` identity and groups from trusted peers. Keep on for HA. Turning it off gives every caller the local account. |
-| `HAFI_TRUSTED_PROXY_IPS` | `["172.30.32.2"]` | JSON array of direct peer IP addresses trusted for identity and forwarding. Replaces the Supervisor default. |
+| `HAFI_TRUSTED_PROXY_IPS` | `[]` | JSON array of direct peer IP addresses trusted for identity and forwarding. The add-on defaults to `["172.30.32.2"]`. |
 | `HAFI_BEHIND_INGRESS` | `false` | With header trust on, require a trusted peer and user ID on API routes except health. The add-on sets this to `true`. |
 
 ### MQTT (publish sensors to Home Assistant)

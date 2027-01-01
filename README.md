@@ -65,8 +65,8 @@ default) and edit it - or set the `HAFI_*` vars in
 **Settings → Demo data → Load demo data** to explore.
 
 If a reverse proxy signs users in, set `HAFI_TRUSTED_PROXY_IPS` to its direct
-IP address and enable `HAFI_BEHIND_INGRESS` before upgrading. Only the Home
-Assistant Supervisor is trusted by default. See [proxy setup](docs/reverse-proxy.md).
+IP address and enable `HAFI_BEHIND_INGRESS` before upgrading. Standalone trusts
+no proxy by default. See [proxy setup](docs/reverse-proxy.md).
 
 Full standalone guide - config, exposure/trust caveat, HTTPS and upgrades - is in
 **[docs/standalone.md](docs/standalone.md)**. See the [CHANGELOG](CHANGELOG.md) for

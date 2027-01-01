@@ -58,7 +58,7 @@ class Settings(BaseSettings):
     # --- Home Assistant ingress ---
     # run.sh enables this in the add-on to prevent a standalone owner fallback.
     behind_ingress: bool = False
-    trusted_proxy_ips: list[str] = ["172.30.32.2"]
+    trusted_proxy_ips: list[str] = []
 
     @field_validator("trusted_proxy_ips")
     @classmethod

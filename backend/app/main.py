@@ -117,6 +117,10 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
+# Register inside the auth guard so forwarded scheme and client details are
+# applied only after the guard has checked the original TCP peer.
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_ips)
+
 # CORS is only active for an explicitly configured cross-origin frontend (local dev;
 # empty in production, where the UI is served same-origin). Even then, scope methods +
 # headers to what the app actually uses rather than "*" with credentials — the wildcards
@@ -133,10 +137,6 @@ if settings.cors_origins:
         allow_headers=_CORS_HEADERS,
     )
 
-
-# Register inside the auth guard so forwarded scheme and client details are
-# applied only after the guard has checked the original TCP peer.
-app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_ips)
 
 # Common prefix for all data API routes.
 _API_PREFIX = "/api/"
