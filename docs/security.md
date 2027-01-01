@@ -55,40 +55,17 @@ encryption protects the live DB file.
 
 ### Standalone trust model - direct port exposure (CR-DOC-1)
 
-**The shipped `docker-compose.yml` is `localhost`-only.** It publishes the app on
-`8099:8099`, which binds the container port to **every** host interface with no
-reverse proxy in front. This is fine on a single machine you reach over
-`localhost`, but it is **not safe to expose to a wider network as-is**. The app
-derives identity from the `X-Remote-User-*` headers and **bootstraps the first
-user it sees as the household owner** - with the port reachable directly, anyone
-who can hit it can send those headers, become owner, and read/write everything.
+The shipped `docker-compose.yml` publishes `8099:8099` on **every host interface**.
+By default, standalone requests without a trusted identity use the single
+`local` account. Anyone who can reach the port can use that account, even
+with `HAFI_TRUST_PROXY_HEADERS=false`. Bind the port to loopback
+(`ports: ["127.0.0.1:8099:8099"]`) for local use or put an authenticating
+proxy in front and keep the backend port private.
 
-- **Behind Home Assistant ingress this is a non-issue** - HA authenticates the
-  user and **strips any inbound `X-Remote-User-*`** a client tries to forge, then
-  injects the real identity. The add-on maps no port and runs ingress-only
-  (`host_network: false`). The caveat below applies **only** to direct/standalone
-  exposure that bypasses ingress.
-- **Standalone, before exposing beyond the host, do one of:**
-  1. **Keep it `localhost`-only.** Bind the published port to the loopback
-     interface (e.g. `ports: ["127.0.0.1:8099:8099"]`) so only the host can reach
-     it. This is the default posture and needs no extra components.
-  2. **Front it with an authenticating, header-stripping reverse proxy.** Put
-     Caddy/nginx in front, have it terminate TLS, authenticate the user, and
-     **strip every inbound `X-Remote-User-*` header** before proxying - injecting
-     its own trusted identity. See [reverse-proxy.md](reverse-proxy.md) and the
-     bundled `Caddyfile`. A proxy that forwards client-supplied identity headers
-     unfiltered is **not** a mitigation.
-  3. **Turn off header trust entirely.** Set `HAFI_TRUST_PROXY_HEADERS=false`
-     (default `true`; CR-SEC-4 / #370). The app then **ignores** all
-     `X-Remote-User-*` headers and resolves every request to the single `local`
-     owner, so a direct peer can't forge an identity by sending them. This is the
-     right switch for a single-user standalone box that has no proxy supplying
-     identity - defence-in-depth on top of, not a replacement for, not exposing
-     the raw port.
-
-The default (`HAFI_TRUST_PROXY_HEADERS=true`) exists to preserve the HA-ingress
-model, where a **trusted** proxy supplies identity. Leave it on only when such a
-proxy is actually in front; otherwise prefer option 1 or 3 above.
+If you rely on proxy identities, set `HAFI_TRUSTED_PROXY_IPS` to the proxy's
+direct addresses and `HAFI_BEHIND_INGRESS=true` to reject requests without a
+trusted identity. Keep `HAFI_TRUST_PROXY_HEADERS=true`. See
+[reverse-proxy.md](reverse-proxy.md) before upgrading.
 
 ## Access control, MFA & multi-user (Stage 12)
 
@@ -139,15 +116,12 @@ behave exactly as before.
   that are off (no at-rest encryption, no MFA, repeated failed unlocks, …) with a
   one-line fix; each item can be dismissed or snoozed.
 
-> **Trust boundary - important.** Identity is only as trustworthy as the proxy in
-> front of the app. The `X-Remote-User-*` headers are set by Home Assistant
-> ingress, which **strips any inbound copy** a client tries to send - so through
-> ingress a browser cannot forge them. This is **not** enforced by the app itself:
-> **do not expose the add-on's port directly** - the add-on is ingress-only by
-> default (`host_network: false`, no port mapped). If you bypass ingress and reach
-> the app directly (or run the standalone compose without a header-stripping proxy),
-> a client could forge those headers and impersonate any user. Keep it behind
-> ingress (or a trusted reverse proxy).
+> **Trust boundary.** With header trust on, the app accepts identity and groups
+> only from a listed TCP peer. It checks the peer before processing forwarded
+> addresses. The add-on requires the [Supervisor](https://contributors.home-assistant.io/apps/guides/ingress/)
+> (`172.30.32.2` by default) and a non-empty user ID for API access, including
+> unlock. Other callers get 403, with the public health probe exempt. Supervisor
+> strips incoming identity headers and supplies its own.
 
 ## What this does NOT protect against (be honest)
 
@@ -163,10 +137,9 @@ behave exactly as before.
   Linux add-on image on **both amd64 and aarch64/Raspberry Pi** - amd64 via the
   prebuilt wheel, aarch64 compiled from source in the image). Lost passphrase =
   unrecoverable.
-- **Forged identity if you bypass ingress.** Identity comes from the HA ingress
-  proxy headers. If you expose the add-on's raw port instead of going through
-  ingress, a client could forge those headers and impersonate a user. Keep the
-  add-on ingress-only (the default). See "Trust boundary" above.
+- **A compromised or misconfigured trusted proxy** can supply a false identity.
+  Keep the backend port private and strip all client identity headers at the
+  proxy before setting your own.
 
 ## Testing never touches live data
 

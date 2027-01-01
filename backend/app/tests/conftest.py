@@ -21,6 +21,9 @@ from pathlib import Path
 _TMP = Path(tempfile.mkdtemp(prefix="hafi-test-"))
 os.environ["HAFI_DATABASE_PATH"] = str(_TMP / "test.db")
 os.environ.setdefault("HAFI_MQTT_ENABLED", "false")
+os.environ["HAFI_BEHIND_INGRESS"] = "false"
+os.environ["HAFI_TRUST_PROXY_HEADERS"] = "true"
+os.environ["HAFI_TRUSTED_PROXY_IPS"] = '["172.30.32.2"]'
 
 # Hermetic AI/secret config: a developer's local backend/.env (e.g. a real AI key
 # for the demo) is auto-loaded by pydantic-settings from the test CWD and would
@@ -69,7 +72,8 @@ def _reset_schema() -> None:
 @pytest.fixture()
 def client() -> Generator[TestClient, None, None]:
     _reset_schema()
-    with TestClient(app) as test_client:
+    # Simulate the direct Supervisor connection for tests supplying HA headers.
+    with TestClient(app, client=("172.30.32.2", 50000)) as test_client:
         yield test_client
 
 

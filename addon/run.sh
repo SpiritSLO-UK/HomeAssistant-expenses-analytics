@@ -49,6 +49,8 @@ except Exception:
     print(default)
 PY
   }
+  # The add-on must never fall back to the standalone owner.
+  export HAFI_BEHIND_INGRESS=true
   export HAFI_DATABASE_PATH="$(read_option database_path /data/finance/finance.db)"
   export HAFI_CURRENCY="$(read_option currency GBP)"
   export HAFI_PRIVACY_MODE="$(read_option privacy_mode strict_local)"

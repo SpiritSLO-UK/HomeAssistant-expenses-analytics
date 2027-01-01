@@ -15,6 +15,7 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
 # Import models so every table is registered on Base.metadata.
 import app.models  # noqa: F401
@@ -132,6 +133,10 @@ if settings.cors_origins:
         allow_headers=_CORS_HEADERS,
     )
 
+
+# Register inside the auth guard so forwarded scheme and client details are
+# applied only after the guard has checked the original TCP peer.
+app.add_middleware(ProxyHeadersMiddleware, trusted_hosts=settings.trusted_proxy_ips)
 
 # Common prefix for all data API routes.
 _API_PREFIX = "/api/"
@@ -255,15 +260,21 @@ async def _auth_guard(request: Request, call_next):
     roles (viewer/child) may only issue safe methods (spec §28; backlog #82/#126).
     """
     path = request.url.path
-    # Skip non-API paths, the public health probe, and anything while the DB is
-    # locked (the lock guard owns that case and the auth lookup needs a live DB).
-    # Health must be exempt: the container HEALTHCHECK polls it from inside the
-    # container with no HA ingress headers, which would otherwise resolve to the
-    # "local" fallback identity and spawn a bogus pending user on every probe.
-    if not path.startswith(_API_PREFIX) or path == _HEALTH or dbsession.is_locked():
+    # The container probes health directly, without an ingress identity.
+    if not path.startswith(_API_PREFIX) or path == _HEALTH:
         return await call_next(request)
 
     from app.services import auth_service, mfa_service
+
+    # Decide before forwarded headers can change request.client. Unlock needs
+    # this decision too, even though no user lookup is possible while locked.
+    request.state.trusted_proxy = request.client is not None and request.client.host in settings.trusted_proxy_ips
+    if settings.behind_ingress and settings.trust_proxy_headers and (
+        not request.state.trusted_proxy or not request.headers.get(auth_service.HEADER_ID, "").strip()
+    ):
+        return JSONResponse(status_code=403, content={"detail": "A trusted ingress identity is required."})
+    if dbsession.is_locked():
+        return await call_next(request)
 
     with dbsession.SessionLocal() as db:
         user = auth_service.resolve_current_user(db, request)
@@ -472,8 +483,9 @@ def run() -> None:
         "app.main:app",
         host=settings.host,
         port=settings.port,
-        proxy_headers=True,
-        forwarded_allow_ips="*",
+        # ProxyHeadersMiddleware runs inside the app, after the peer check.
+        proxy_headers=False,
+        forwarded_allow_ips=settings.trusted_proxy_ips,
     )
 
 

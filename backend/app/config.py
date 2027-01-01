@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from enum import Enum
 from functools import lru_cache
+from ipaddress import ip_address
 from pathlib import Path
 
 from pydantic import field_validator
@@ -55,9 +56,15 @@ class Settings(BaseSettings):
     log_level: str = "INFO"
 
     # --- Home Assistant ingress ---
-    # When served behind HA ingress the app receives an ``X-Ingress-Path``
-    # header; FastAPI's root_path handling + forwarded headers cover this.
-    behind_ingress: bool = True
+    # run.sh enables this in the add-on to prevent a standalone owner fallback.
+    behind_ingress: bool = False
+    trusted_proxy_ips: list[str] = ["172.30.32.2"]
+
+    @field_validator("trusted_proxy_ips")
+    @classmethod
+    def _proxy_addresses(cls, values: list[str]) -> list[str]:
+        # Only individual addresses. In particular, never pass "*" to Uvicorn.
+        return [str(ip_address(value)) for value in values]
 
     # --- Proxy identity headers (CR-SEC-4) ---
     # Whether to trust the inbound ``X-Remote-User-*`` identity headers. DEFAULT
@@ -65,8 +72,7 @@ class Settings(BaseSettings):
     # forwards their identity — turning this off there would break login. Set it
     # to false for a standalone/compose deployment that exposes the port directly:
     # the app then ignores those headers and resolves every request to the single
-    # ``local`` owner, so a peer can't forge an identity by sending them
-    # (defence-in-depth; the reverse-proxy/forwarded-ip hardening is separate).
+    # ``local`` owner, so a peer can't forge an identity by sending them.
     trust_proxy_headers: bool = True
 
     # --- CORS (local frontend dev only; empty in production) ---

@@ -49,13 +49,13 @@ committed. Anything not in the file falls back to the defaults below.
 
 ### Reverse-proxy identity headers (standalone hardening)
 
-Who the app thinks you are comes from the `X-Remote-User-*` headers the trusted
-front (HA ingress) sets after it authenticates you. This flag controls whether
-those headers are trusted at all.
+See [reverse-proxy.md](reverse-proxy.md) for standalone setup and upgrade steps.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `HAFI_TRUST_PROXY_HEADERS` | `true` | Trust the inbound `X-Remote-User-Id` / `-Name` / `-Display-Name` identity headers. **Leave `true` under Home Assistant ingress** (HA authenticates the user and forwards their identity - turning it off there breaks login). Set it **`false`** for a standalone/compose deployment that exposes the port directly: the app then ignores those headers and resolves every request to the single `local` owner, so a peer on the network can't forge an identity by sending them. Defence in depth - see [security.md](security.md). |
+| `HAFI_TRUST_PROXY_HEADERS` | `true` | Accept `X-Remote-User-*` identity and groups from trusted peers. Keep on for HA. Turning it off gives every caller the local account. |
+| `HAFI_TRUSTED_PROXY_IPS` | `["172.30.32.2"]` | JSON array of direct peer IP addresses trusted for identity and forwarding. Replaces the Supervisor default. |
+| `HAFI_BEHIND_INGRESS` | `false` | With header trust on, require a trusted peer and user ID on API routes except health. The add-on sets this to `true`. |
 
 ### MQTT (publish sensors to Home Assistant)
 
