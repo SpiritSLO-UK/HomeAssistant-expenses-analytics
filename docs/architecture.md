@@ -136,10 +136,14 @@ groups hang off the same `ACCOUNT`/`TRANSACTION`/`USER` spine: **savings**
 funding links** (`CurveFundingLink`), **subscriptions**, **rules**, **child
 allowance** (`ChildAllocation`), **MFA** (`UserSession`) and **audit**
 (`AuditLog`). Retention adds an `archived_at` column
-to transactions / receipts / AI-requests / audit-logs.
+to transactions / receipts / AI-requests / audit-logs. Balance snapshots are the
+anchors of each account's running balance, and a transfer between own accounts
+names the other account on the transaction (`transfer_account_id`).
 
 ```mermaid
 erDiagram
+  accTitle: Core data model
+  accDescr: Households own users and accounts. Accounts produce statements of transactions, hold balance snapshots and investment holdings, and can be the other side of a transfer. Transactions link to categories, vendors, projects, splits and receipt matches.
   HOUSEHOLD ||--o{ USER : has
   HOUSEHOLD ||--o{ ACCOUNT : has
   ACCOUNT ||--o{ STATEMENT : produces
@@ -150,7 +154,8 @@ erDiagram
   TRANSACTION }o--o| PROJECT : "tagged to"
   TRANSACTION ||--o{ RECEIPT_MATCH : "matched by"
   RECEIPT ||--o{ RECEIPT_MATCH : "matches"
-  ACCOUNT ||--o{ SAVINGS_BALANCE : "savings snapshots"
+  TRANSACTION }o--o| ACCOUNT : "transfer into/from"
+  ACCOUNT ||--o{ SAVINGS_BALANCE : "balance snapshots"
   ACCOUNT ||--o{ HOLDING : "investment positions"
   CATEGORY ||--o{ CATEGORY : "parent of"
   VENDOR ||--o{ VENDOR_ALIAS : "known as"

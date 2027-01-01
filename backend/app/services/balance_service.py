@@ -8,8 +8,10 @@ from the latest snapshot on or before that date. On a shared date the snapshot
 entered last (highest id) is the anchor, as savings already does.
 
 Counted transactions are the account's rows except duplicates. Archived rows and
-transfers count, because the money still moved. Each balance is in the account's
-own currency:
+transfers count, because the money still moved. A transfer between own accounts
+also counts on its target (``transfer_account_id``) with the opposite sign, so an
+ATM withdrawal of -100 into Cash puts 100 into Cash without a mirror row. Each
+balance is in the account's own currency:
 
 * a row in the account's currency counts as it is;
 * in a base-currency account, any other row counts at its stored ``base_amount``;
@@ -41,7 +43,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.models import Account, SavingsBalance, Transaction
@@ -97,21 +99,25 @@ def _anchor(snaps: list[SavingsBalance], on: date | None) -> SavingsBalance | No
 
 def _movement(db: Session, account: Account, base: str, after: date, through: date | None) -> _Movement:
     """Counted transactions dated after ``after`` (and on or before ``through`` when
-    given), as one indexed sum per currency. Rows that need a rate for each date
-    (any other currency in a non-base account) have their base amounts summed per
-    date and converted from the base currency at that date's cached rate."""
+    given), as one indexed sum per currency. A transfer into this account from
+    another counts with its amounts the other way round. Rows that need a rate for
+    each date (any other currency in a non-base account) have their base amounts
+    summed per date and converted from the base currency at that date's cached rate."""
+    own = Transaction.account_id == account.id
     window = [
-        Transaction.account_id == account.id,
+        or_(own, Transaction.transfer_account_id == account.id),
         Transaction.is_duplicate.is_(False),
         Transaction.transaction_date > after,
     ]
     if through is not None:
         window.append(Transaction.transaction_date <= through)
+    signed_amount = case((own, Transaction.amount), else_=-Transaction.amount)
+    signed_base = case((own, Transaction.base_amount), else_=-Transaction.base_amount)
     per_currency = db.execute(
         select(
             Transaction.currency,
-            func.sum(Transaction.amount),
-            func.sum(Transaction.base_amount),
+            func.sum(signed_amount),
+            func.sum(signed_base),
             func.count() - func.count(Transaction.base_amount),
             func.max(Transaction.transaction_date),
         )
@@ -139,7 +145,7 @@ def _movement(db: Session, account: Account, base: str, after: date, through: da
         per_day = db.execute(
             select(
                 Transaction.transaction_date,
-                func.sum(Transaction.base_amount),
+                func.sum(signed_base),
                 func.count() - func.count(Transaction.base_amount),
             )
             .where(*window, Transaction.currency.in_(foreign))
@@ -253,20 +259,33 @@ def record_snapshot(
     )
     db.add(row)
     db.flush()
-    if len(_on_date(db, account.id, as_of)) > 1:
-        review_service.add(
-            db,
-            item_type="account",
-            item_id=account.id,
-            reason=_same_date_reason(as_of),
-            suggested_action=(
-                f"Two balances were entered for {as_of.day} {as_of:%b %Y}. The one entered last counts; "
-                "open the account's balances to keep the right one."
-            ),
-        )
+    flag_same_dates(db, account.id, [as_of])
     db.commit()
     db.refresh(row)
     return row
+
+
+def flag_same_dates(db: Session, account_id: int, days: Iterable[date]) -> None:
+    """File the same-date Review Queue item for each of ``days`` that has more than
+    one snapshot for the account (``review_service.add`` reuses an open one).
+    The caller commits."""
+    clashes = db.scalars(
+        select(SavingsBalance.as_of_date)
+        .where(SavingsBalance.account_id == account_id, SavingsBalance.as_of_date.in_(list(days)))
+        .group_by(SavingsBalance.as_of_date)
+        .having(func.count() > 1)
+    ).all()
+    for day in clashes:
+        review_service.add(
+            db,
+            item_type="account",
+            item_id=account_id,
+            reason=_same_date_reason(day),
+            suggested_action=(
+                f"Two balances were entered for {day.day} {day:%b %Y}. The one entered last counts; "
+                "open the account's balances to keep the right one."
+            ),
+        )
 
 
 def delete_snapshot(db: Session, snapshot: SavingsBalance) -> None:

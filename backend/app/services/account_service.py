@@ -27,12 +27,12 @@ from app.models import (
     Statement,
     Transaction,
 )
-from app.services import audit_service, settings_service
+from app.services import audit_service, balance_service, review_service, settings_service
 from app.services.household_service import get_or_create_default_household
 
 # Every table keyed on ``accounts.id`` — what a delete would orphan/cascade and
-# what a merge re-points from source → target. Each column is literally named
-# ``account_id`` so the merge can set it uniformly. (label, model, column).
+# what a merge re-points from source → target, one entry per column (a table can
+# have two, like ``transactions``). (label, model, column).
 # No explicit annotation: let the type checker infer the real column type so the
 # ``col == account_id`` / ``col.is_not(...)`` expressions stay SQL, not bool.
 #
@@ -45,6 +45,7 @@ from app.services.household_service import get_or_create_default_household
 # tuple, so keep the two in sync.
 _ACCOUNT_REFS = (
     ("transactions", Transaction, Transaction.account_id),
+    ("transfers_in", Transaction, Transaction.transfer_account_id),
     ("statements", Statement, Statement.account_id),
     ("savings_balances", SavingsBalance, SavingsBalance.account_id),
     ("savings_goals", SavingsGoal, SavingsGoal.account_id),
@@ -112,6 +113,9 @@ def delete_account(db: Session, account_id: int) -> Account | None:
         raise ValueError(
             f"This account still has data ({detail}). Merge it into another account instead of deleting."
         )
+    # A review item re-opened after its snapshots went would otherwise outlive the
+    # account, and SQLite can hand its id to the next new account.
+    review_service.resolve_for(db, item_type="account", item_id=account_id)
     db.delete(account)
     db.commit()
     return account
@@ -171,12 +175,24 @@ def merge_account(
     _assert_merge_allowed(source, target, allow_cross_scope)
 
     opts = {"synchronize_session": False}
+    source_days = set(db.scalars(select(SavingsBalance.as_of_date).where(SavingsBalance.account_id == source_id)))
     repointed: dict[str, int] = {}
     for label, model, col in _ACCOUNT_REFS:
         result = db.execute(
-            update(model).where(col == source_id).values(account_id=target_id).execution_options(**opts)
+            update(model).where(col == source_id).values({col.key: target_id}).execution_options(**opts)
         )
         repointed[label] = result.rowcount or 0
+    # A transfer between the two accounts would now point into its own account.
+    cleared = db.execute(
+        update(Transaction)
+        .where(Transaction.account_id == target_id, Transaction.transfer_account_id == target_id)
+        .values(transfer_account_id=None)
+        .execution_options(**opts)
+    ).rowcount or 0
+    # The source's same-date review items go with it. The target gets one for every
+    # date that now has two or more snapshots, including dates both accounts had.
+    review_service.resolve_for(db, item_type="account", item_id=source_id)
+    balance_service.flag_same_dates(db, target_id, source_days)
 
     # Audit before the source is deleted so the record survives even though the row
     # it describes will not (record() flushes into this same transaction).
@@ -195,6 +211,7 @@ def merge_account(
             "source_was_private": _is_private(source),
             "allow_cross_scope": allow_cross_scope,
             "repointed": repointed,
+            "transfers_cleared": cleared,
         },
     )
     db.delete(source)
