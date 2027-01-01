@@ -136,7 +136,7 @@ def balance_history(db: Session, account_id: int) -> list[SavingsBalance]:
         db.scalars(
             select(SavingsBalance)
             .where(SavingsBalance.account_id == account_id)
-            .order_by(SavingsBalance.as_of_date, SavingsBalance.id)
+            .order_by(*balance_service.SNAPSHOT_ORDER)
         ).all()
     )
 

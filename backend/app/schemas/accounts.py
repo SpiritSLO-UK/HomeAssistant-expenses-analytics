@@ -33,6 +33,7 @@ class AccountSnapshotOut(BaseModel):
     # Gap from the previous snapshot plus the transactions between them, so zero
     # once the missing ones are in. None on the first (the starting balance).
     difference: Decimal | None
+    carried_forward: bool  # written by a retention purge; can't be deleted
 
 
 class AccountOut(BaseModel):

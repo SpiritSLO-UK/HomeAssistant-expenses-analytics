@@ -207,6 +207,10 @@ _BALANCE_RESPONSES: dict[int | str, dict] = {
     400: {"description": "This account type doesn't track a balance"},
     404: {"description": "Not found"},
 }
+_CHANGE_RESPONSES: dict[int | str, dict] = {
+    **_BALANCE_RESPONSES,
+    409: {"description": "A balance carried forward by a retention purge can't be deleted"},
+}
 
 
 def _balance_account(request: Request, db: Session, account_id: int) -> Account:
@@ -233,7 +237,14 @@ def _account_snapshot(db: Session, account: Account, balance_id: int) -> Savings
 
 def _snapshot_dicts(db: Session, account: Account) -> list[dict]:
     return [
-        {"id": row.id, "as_of_date": row.as_of_date, "balance": row.balance, "note": row.note, "difference": diff}
+        {
+            "id": row.id,
+            "as_of_date": row.as_of_date,
+            "balance": row.balance,
+            "note": row.note,
+            "difference": diff,
+            "carried_forward": balance_service.is_carried_forward(row),
+        }
         for row, diff in balance_service.snapshots(db, account)
     ]
 
@@ -253,7 +264,8 @@ def record_balance(
 ) -> dict:
     """Record the balance at the end of ``as_of_date``: the starting balance if it's
     the first, otherwise a check. A start "counting from 1 Dec" is sent as 30 Nov.
-    A second balance on a date files a Review Queue item for the account."""
+    A second balance on a date files a Review Queue item for the account, unless
+    the one already there was carried forward by a purge."""
     account = _balance_account(request, db, account_id)
     row = balance_service.record_snapshot(
         db, account, as_of=payload.as_of_date, balance=payload.balance, note=payload.note
@@ -261,23 +273,29 @@ def record_balance(
     return next(s for s in _snapshot_dicts(db, account) if s["id"] == row.id)
 
 
-@router.delete("/{account_id}/balances/{balance_id}", responses=_BALANCE_RESPONSES)
+@router.delete("/{account_id}/balances/{balance_id}", responses=_CHANGE_RESPONSES)
 def delete_balance(
     account_id: int, balance_id: int, request: Request, db: Annotated[Session, Depends(get_db)]
 ) -> dict:
     """Delete a snapshot (how a wrong start is fixed); the previous one becomes the
-    anchor again."""
+    anchor again. A carry-forward returns 409."""
     account = _balance_account(request, db, account_id)
-    balance_service.delete_snapshot(db, _account_snapshot(db, account, balance_id))
+    try:
+        balance_service.delete_snapshot(db, _account_snapshot(db, account, balance_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"deleted": True, "id": balance_id}
 
 
-@router.post("/{account_id}/balances/{balance_id}/keep", responses=_BALANCE_RESPONSES)
+@router.post("/{account_id}/balances/{balance_id}/keep", responses=_CHANGE_RESPONSES)
 def keep_balance(
     account_id: int, balance_id: int, request: Request, db: Annotated[Session, Depends(get_db)]
 ) -> dict:
-    """Keep this snapshot where two share a date: delete the others on that date
-    and resolve the review item."""
+    """Keep this snapshot where two share a date: delete the user's others on that
+    date and resolve the review item. A carry-forward returns 409."""
     account = _balance_account(request, db, account_id)
-    deleted = balance_service.keep_snapshot(db, _account_snapshot(db, account, balance_id))
+    try:
+        deleted = balance_service.keep_snapshot(db, _account_snapshot(db, account, balance_id))
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     return {"kept": balance_id, "deleted": deleted}
