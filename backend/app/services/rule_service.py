@@ -14,7 +14,8 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.logging import get_logger
-from app.models import Category, Project, Rule, Subscription, Transaction, Vendor
+from app.models import Account, Category, Project, Rule, Subscription, Transaction, Vendor
+from app.services.balance_service import BALANCE_TYPES
 from app.services.household_service import get_or_create_default_household
 from app.services.vendor_service import derive_vendor_signature
 
@@ -146,6 +147,30 @@ def _apply_set_category(txn: Transaction, av: str | None, db: Session | None = N
     return True
 
 
+def _apply_transfer_target(txn: Transaction, av: str | None, db: Session | None) -> None:
+    """Point a transfer at the rule's optional account (#571), so "ATM" withdrawals
+    land in Cash. Left alone when the row already names one (a manual choice wins),
+    and skipped when the account is gone, doesn't track a balance, or is the row's
+    own account. Rules run on everyone's imports, so a row in a private account
+    only goes into a private account of the same owner: otherwise its amounts
+    would show in a balance other people can see. With no session (a preview)
+    nothing is checked, so nothing is set."""
+    target_id = _int_action_value(av)
+    if db is None or target_id is None or txn.transfer_account_id is not None or target_id == txn.account_id:
+        return
+    target = db.get(Account, target_id)
+    source = db.get(Account, txn.account_id) if txn.account_id is not None else None
+    if target is None or source is None or target.account_type not in BALANCE_TYPES:
+        return
+    if _is_private(source) and not (_is_private(target) and target.owner_user_id == source.owner_user_id):
+        return
+    txn.transfer_account_id = target_id
+
+
+def _is_private(account: Account) -> bool:
+    return account.owner_user_id is not None and not account.is_shared
+
+
 def _apply_set_country(txn: Transaction, av: str | None) -> bool:
     """Tag the transaction's spend location (ISO alpha-2). Normalised exactly like
     the manual/bulk country edits (upper, first two chars; blank clears) so the
@@ -227,6 +252,7 @@ def apply_action(rule: Rule, txn: Transaction, db: Session | None = None, force:
         return _apply_set_country(txn, av)
     elif at == "mark_transfer":
         txn.is_transfer = True
+        _apply_transfer_target(txn, av, db)
         return True
     elif at == "mark_income":
         txn.is_income = True

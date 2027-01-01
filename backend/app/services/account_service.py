@@ -22,6 +22,7 @@ from app.models import (
     AccountValue,
     CurveFundingLink,
     Holding,
+    Rule,
     SavingsBalance,
     SavingsGoal,
     Statement,
@@ -100,6 +101,19 @@ def accounts_in_use(db: Session) -> set[int]:
     return {row for row in db.scalars(combined).all() if row is not None}
 
 
+def _retarget_transfer_rules(db: Session, old_id: int, new_id: int | None) -> int:
+    """Point ``mark_transfer`` rules aimed at one account at another, or clear
+    their target (``None``). The target is a plain id in the rule's action value,
+    not a foreign key, so nothing else keeps it in step. Returns how many changed;
+    the caller commits."""
+    return db.execute(
+        update(Rule)
+        .where(Rule.action_type == "mark_transfer", Rule.action_value == str(old_id))
+        .values(action_value=None if new_id is None else str(new_id))
+        .execution_options(synchronize_session=False)
+    ).rowcount or 0
+
+
 def delete_account(db: Session, account_id: int) -> Account | None:
     """Delete an **empty** account. Returns the deleted account; ``None`` if the id
     is unknown; raises ``ValueError`` if it still has data (the caller should merge
@@ -114,8 +128,10 @@ def delete_account(db: Session, account_id: int) -> Account | None:
             f"This account still has data ({detail}). Merge it into another account instead of deleting."
         )
     # A review item re-opened after its snapshots went would otherwise outlive the
-    # account, and SQLite can hand its id to the next new account.
+    # account, and SQLite can hand its id to the next new account. The same goes
+    # for a rule that transfers into it.
     review_service.resolve_for(db, item_type="account", item_id=account_id)
+    _retarget_transfer_rules(db, account_id, None)
     db.delete(account)
     db.commit()
     return account
@@ -193,6 +209,10 @@ def merge_account(
     # date that now has two or more snapshots, including dates both accounts had.
     review_service.resolve_for(db, item_type="account", item_id=source_id)
     balance_service.flag_same_dates(db, target_id, source_days)
+    # A rule can't transfer into an account that doesn't track a balance.
+    rule_targets = _retarget_transfer_rules(
+        db, source_id, target_id if target.account_type in balance_service.BALANCE_TYPES else None
+    )
 
     # Audit before the source is deleted so the record survives even though the row
     # it describes will not (record() flushes into this same transaction).
@@ -212,6 +232,7 @@ def merge_account(
             "allow_cross_scope": allow_cross_scope,
             "repointed": repointed,
             "transfers_cleared": cleared,
+            "rule_targets_repointed": rule_targets,
         },
     )
     db.delete(source)

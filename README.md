@@ -179,13 +179,23 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   it) that opens the panel on that date; **Keep this one** deletes the other and
   resolves it. Carried-forward balances are hidden in the panel until you ask.
   `GET /api/accounts` returns the balance, and `/api/accounts/{id}/balances`
-  lists, records and deletes the balances behind it. A transfer between your own accounts can name the other account
-  (`transfer_account_id` on `PATCH /api/transactions/{id}`, which also marks the
-  row as a transfer): an ATM withdrawal of -£100 into Cash takes £100 off the
-  current account and adds it to Cash, with no mirror row and no change to
-  spending. The other account must be another current, debit-card, cash, savings
-  or "other" account you can see, and unmarking the transfer clears it. If both
-  sides were imported from two banks, leave it empty. An account that only
+  lists, records and deletes the balances behind it. A transfer between your own
+  accounts can name the other account with **Transfer into/from** on the
+  transaction (`transfer_account_id` on `PATCH /api/transactions/{id}`, which also
+  marks the row as a transfer): an ATM withdrawal of -£100 into Cash takes £100
+  off the current account and adds it to Cash, with no mirror row and no change
+  to spending. The other account must be another current, debit-card, cash,
+  savings or "other" account you can see (one you can't shows as "a private
+  account"), and unmarking the transfer clears it. If both sides were imported
+  from two banks, leave it empty: the picker warns when the other account already
+  has the opposite amount within 4 days. A `mark_transfer` rule can name the
+  account too, so "ATM" withdrawals land in Cash on import; it never names the
+  row's own account or replaces one you chose, a row in a private account only
+  goes into a private account of the same owner, a merge re-points it (or clears
+  it if the account merged into has no balance), deleting the account clears it,
+  and the config export writes it as the account's name
+  (an import maps it back by name, or drops it when no single account has that
+  name). An account that only
   receives transfers counts as in use, so it can't be deleted as empty, and a
   merge re-points the transfers and same-date review items. A Curve row counts
   on the account its funding card is linked to, never on Curve itself, so a

@@ -2,6 +2,7 @@ import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "
 import { Link, useSearchParams } from "react-router-dom";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
+  BALANCE_TYPES,
   attachTransactionReceipt,
   bulkUpdateTransactions,
   categoriseTransaction,
@@ -31,7 +32,7 @@ import {
   type Transaction,
   type TransactionFilters,
 } from "../api/client";
-import { formatDate, normaliseDateFormat } from "../lib/date";
+import { formatDate, normaliseDateFormat, useDateFormat } from "../lib/date";
 import SplitEditor from "../components/SplitEditor";
 import CountrySelect from "../components/CountrySelect";
 import AiBatchPanel from "../components/AiBatchPanel";
@@ -1141,6 +1142,7 @@ export default function Transactions() {
                                 onEditVat={() => editVat(t)}
                               />
                             </div>
+                            <TransferField t={t} />
                             <div className="txn-detail__field">
                               <span>Actions</span>
                               <span className="txn-detail__row">
@@ -1668,6 +1670,84 @@ function BusinessField({
         </button>
       )}
     </span>
+  );
+}
+
+function shiftDay(iso: string, days: number): string {
+  const d = new Date(`${iso}T00:00:00Z`);
+  d.setUTCDate(d.getUTCDate() + days);
+  return d.toISOString().slice(0, 10);
+}
+
+// "Transfer into/from" (GitHub #571): the other account in a transfer between own
+// accounts, whose balance moves the opposite way with no mirror row. Picking one
+// marks the row as a transfer. A target the user can't see shows as "a private
+// account". It warns when the target already has the opposite row within 4 days,
+// because if both sides were imported, both rows already move the balances.
+function TransferField({ t }: Readonly<{ t: Transaction }>) {
+  const qc = useQueryClient();
+  const dateFmt = useDateFormat();
+  const [err, setErr] = useState<string | null>(null);
+  const accounts = useQuery({ queryKey: ["accounts"], queryFn: listAccounts });
+  const choices = (accounts.data ?? []).filter(
+    (a) => a.id !== t.account_id && BALANCE_TYPES.includes(a.account_type),
+  );
+  const target = choices.find((a) => a.id === t.transfer_account_id);
+  // A target that isn't a choice any more: named if the user can see it.
+  const other = t.transfer_account_id != null && accounts.isSuccess && target === undefined;
+  const otherName = accounts.data?.find((a) => a.id === t.transfer_account_id)?.name ?? "a private account";
+  const opposite = t.amount.startsWith("-") ? t.amount.slice(1) : `-${t.amount}`;
+  const twin = useQuery({
+    queryKey: ["transactions", "transfer-twin", t.id, target?.id],
+    queryFn: () =>
+      listTransactions({
+        account_id: target?.id,
+        date_from: shiftDay(t.transaction_date, -4),
+        date_to: shiftDay(t.transaction_date, 4),
+        amount_min: opposite,
+        amount_max: opposite,
+        limit: 1,
+      }),
+    enabled: target !== undefined,
+  });
+  const match = twin.data?.items[0];
+
+  const set = useMutation({
+    mutationFn: (accountId: number | null) => updateTransaction(t.id, { transfer_account_id: accountId }),
+    onSuccess: () => {
+      setErr(null);
+      for (const key of ["transactions", "accounts", "savings-summary", "dashboard"]) {
+        qc.invalidateQueries({ queryKey: [key] });
+      }
+    },
+    onError: (e) => setErr(String(e instanceof Error ? e.message : e)),
+  });
+
+  const label = t.amount.startsWith("-") ? "Transfer into" : "Transfer from";
+  return (
+    <div className="txn-detail__field">
+      <span>{label}</span>
+      <span className="txn-detail__row">
+        <select
+          aria-label={label}
+          className={t.transfer_account_id ? "" : "select--empty"}
+          value={t.transfer_account_id ?? ""}
+          disabled={set.isPending}
+          onChange={(e) => set.mutate(e.target.value ? Number(e.target.value) : null)}
+        >
+          <option value="">none</option>
+          {other && <option value={t.transfer_account_id ?? ""}>{otherName}</option>}
+          {choices.map((a) => <option key={a.id} value={a.id}>{a.name}</option>)}
+        </select>
+        {target && match && (
+          <span className="muted" style={{ fontSize: "0.82rem" }}>
+            ⚠ {target.name} already has {match.amount} on {formatDate(match.transaction_date, dateFmt)}. If both
+            sides were imported, leave this empty.
+          </span>
+        )}
+        {err && <span className="status status--error">{err}</span>}
+      </span>
+    </div>
   );
 }
 
