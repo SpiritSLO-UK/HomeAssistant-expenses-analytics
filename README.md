@@ -281,7 +281,12 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   (permanent). A dry-run **removal plan** shows exactly what would go; purging is
   confirm-only (with a fresh MFA code if you use MFA) unless you opt a type into
   **auto-purge**, and a **timestamped safety backup** is taken before any purge
-  (the backup history is trimmed by age/size). Receipts also have a default-on
+  (the backup history is trimmed by age/size). Before transactions are purged, a
+  *carried forward* balance is recorded at the cutoff for each account whose
+  running balance counted them, so account balances read the same afterwards
+  (balances entered before the cutoff no longer show a difference, as the
+  transactions behind it are gone).
+  Receipts also have a default-on
   "delete the original file once it's processed & matched" toggle that keeps the
   extracted fields but drops the image. Changing the policy or running a purge is
   owner + MFA-gated.

@@ -8,13 +8,15 @@ come in a later pull request.
 
 from __future__ import annotations
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
+
+from sqlalchemy import select
 
 from app.db.session import SessionLocal
 from app.models import Account, SavingsBalance, Transaction
 from app.schemas.accounts import ACCOUNT_TYPES
-from app.services import balance_service, fx_service
+from app.services import balance_service, fx_service, retention_service
 
 # "£50, counting from 1 Dec" is stored as the balance at the end of 30 Nov.
 START = date(2026, 11, 30)
@@ -261,3 +263,61 @@ def test_balance_on_a_past_date_starts_from_the_snapshot_on_or_before_it(db):
     assert on(START).amount == Decimal("800.00")
     assert on(date(2026, 12, 9)).amount == Decimal("800.00")
     assert on(date(2026, 12, 31)).amount == Decimal("780.00")
+
+
+def test_retention_purge_leaves_balances_identical(db):
+    """A purge first writes a carried-forward snapshot wherever deleted rows count,
+    so balances, and the difference on a check after the cutoff, read the same
+    afterwards. Snapshots on or before the carry-forward lose their differences,
+    because the transactions behind them are gone."""
+    today = date.today()
+
+    def ago(days: int) -> date:
+        return today - timedelta(days=days)
+
+    cash = _account(db)  # started before the cutoff, with rows on both sides of it
+    _snap(db, cash, ago(500), "100.00")
+    _txn(db, cash, ago(450), "-10.00")
+    _txn(db, cash, ago(400), "-5.00", is_duplicate=True)
+    _txn(db, cash, ago(30), "-20.00")
+    checked = _account(db, name="Checked", account_type="current_account")  # a check after the cutoff
+    _snap(db, checked, ago(500), "1000.00")
+    _txn(db, checked, ago(450), "-50.00")
+    _snap(db, checked, ago(100), "900.00")
+    _txn(db, checked, ago(10), "-1.00")
+    old = _account(db, name="Old", account_type="current_account")  # a check before the cutoff
+    _snap(db, old, ago(600), "1000.00")
+    _txn(db, old, ago(550), "-50.00")
+    _snap(db, old, ago(500), "950.00")
+    fresh = _account(db, name="Fresh")  # started after the cutoff
+    _snap(db, fresh, ago(60), "5.00")
+    _txn(db, fresh, ago(400), "-3.00")
+    db.commit()
+    accounts = list(db.scalars(select(Account)).all())
+
+    def amounts() -> dict[int, Decimal]:
+        return {aid: b.amount for aid, b in balance_service.balances(db, accounts).items()}
+
+    def differences(account_id: int) -> dict[date, Decimal | None]:
+        return {row.as_of_date: diff for row, diff in balance_service.snapshots(db, db.get(Account, account_id))}
+
+    before = amounts()
+    assert before == {
+        cash: Decimal("70.00"), checked: Decimal("899.00"), old: Decimal("950.00"), fresh: Decimal("5.00"),
+    }
+    assert differences(checked)[ago(100)] == Decimal("-50.00")
+    assert differences(old)[ago(500)] == Decimal("0.00")
+
+    retention_service.save_policy(db, retention_service.validate_policy({"transactions": {"purge_after_days": 365}}))
+    result = retention_service.run(db, actor="owner", purge_mode="all")
+    assert result["counts"]["transactions"]["purged"] == 5
+
+    assert amounts() == before
+    assert differences(checked)[ago(100)] == Decimal("-50.00")
+    carried = db.scalars(
+        select(SavingsBalance).where(SavingsBalance.note == balance_service.CARRIED_FORWARD_NOTE)
+    ).all()
+    assert {c.account_id for c in carried} == {cash, checked, old}  # nothing of Fresh's counted
+    for account_id in (cash, checked, old):
+        cutoff = next(c.as_of_date for c in carried if c.account_id == account_id)
+        assert all(diff is None for day, diff in differences(account_id).items() if day <= cutoff)
