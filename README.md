@@ -29,6 +29,8 @@ as an add-on: it installs from a **prebuilt image** (no on-device build - a quic
 even on a Raspberry Pi), shows up as an **ingress sidebar panel**, signs you in
 automatically with your Home Assistant identity (the first HA administrator becomes the owner), and
 can publish finance sensors over **MQTT** plus net an **energy-cost offset**.
+If you choose the Home Assistant API for the offset, the app reads only the
+energy entities you name.
 
 [![Add repository to your Home Assistant.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2FSpiritSLO-UK%2FHomeAssistant-expenses-analytics)
 
