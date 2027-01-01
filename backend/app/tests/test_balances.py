@@ -1,0 +1,263 @@
+"""Running account balances (GitHub #571): one test per rule in the design.
+
+A balance is the latest balance snapshot plus the counted transactions dated
+after it, worked out when read. Snapshots are seeded straight into
+``savings_balances`` here; the routes that record them for every balance type
+come in a later pull request.
+"""
+
+from __future__ import annotations
+
+from datetime import date, datetime
+from decimal import Decimal
+
+from app.db.session import SessionLocal
+from app.models import Account, SavingsBalance, Transaction
+from app.schemas.accounts import ACCOUNT_TYPES
+from app.services import balance_service, fx_service
+
+# "£50, counting from 1 Dec" is stored as the balance at the end of 30 Nov.
+START = date(2026, 11, 30)
+DEC_1 = date(2026, 12, 1)
+
+
+def _hdr(uid: str, name: str) -> dict[str, str]:
+    return {"X-Remote-User-Id": uid, "X-Remote-User-Display-Name": name}
+
+
+def _member(client, uid: str, name: str) -> int:
+    client.get("/api/users/me", headers=_hdr(uid, name))
+    uid_row = next(u["id"] for u in client.get("/api/users").json() if u["external_id"] == uid)
+    client.patch(f"/api/users/{uid_row}", json={"role": "member", "status": "approved"})
+    return uid_row
+
+
+def _account(db, name="Wallet", account_type="cash", currency="GBP", **kw) -> int:
+    account = Account(name=name, account_type=account_type, currency=currency, **kw)
+    db.add(account)
+    db.flush()
+    return account.id
+
+
+def _snap(db, account_id, on, balance, currency="GBP") -> None:
+    db.add(SavingsBalance(account_id=account_id, as_of_date=on, balance=Decimal(balance), currency=currency))
+    db.flush()  # ids follow entry order, which decides a shared date
+
+
+def _txn(db, account_id, on, amount, *, currency="GBP", base_amount=None, **flags) -> Transaction:
+    """A transaction in a GBP-based household. A foreign row without a
+    ``base_amount`` has no rate yet (``needs_rate``)."""
+    amt = Decimal(amount)
+    if currency == "GBP":
+        base = amt
+    else:
+        base = Decimal(base_amount) if base_amount is not None else None
+    row = Transaction(
+        account_id=account_id, transaction_date=on, description_raw="ROW", amount=amt,
+        currency=currency, direction="debit" if amt < 0 else "credit",
+        base_amount=base, needs_rate=base is None, **flags,
+    )
+    db.add(row)
+    db.flush()
+    return row
+
+
+def _balance(client, account_id, headers=None) -> dict | None:
+    accounts = client.get("/api/accounts", headers=headers).json()
+    return next(a for a in accounts if a["id"] == account_id)["balance"]
+
+
+def _amount(client, account_id, headers=None) -> Decimal:
+    return Decimal(_balance(client, account_id, headers)["amount"])
+
+
+def test_no_snapshot_gives_no_balance(client):
+    with SessionLocal() as db:
+        cash = _account(db)
+        _txn(db, cash, DEC_1, "-4.50")
+        db.commit()
+    assert _balance(client, cash) is None  # "no balance yet", never £0
+
+
+def test_only_v1_types_get_a_balance(client):
+    with SessionLocal() as db:
+        ids = {t: _account(db, name=t, account_type=t) for t in sorted(ACCOUNT_TYPES)}
+        for aid in ids.values():
+            _snap(db, aid, START, "100.00")
+        db.commit()
+    with_balance = {t for t, aid in ids.items() if _balance(client, aid) is not None}
+    assert with_balance == {"current_account", "debit_card", "cash", "savings", "other"}
+
+
+def test_same_day_purchase_counted(client):
+    """#571: a purchase added on the day the starting balance counts from reduces
+    it. A row dated the snapshot's own day is already inside that end-of-day figure."""
+    with SessionLocal() as db:
+        cash = _account(db)
+        _snap(db, cash, START, "50.00")
+        _txn(db, cash, START, "-9.99")
+        _txn(db, cash, DEC_1, "-4.50")
+        db.commit()
+    bal = _balance(client, cash)
+    assert Decimal(bal["amount"]) == Decimal("45.50")
+    assert bal["as_of"] == "2026-12-01"
+    assert bal["approximate"] is False
+    assert bal["incomplete"] is False
+
+
+def test_rows_on_or_before_the_latest_snapshot_do_not_count(client):
+    """A later check wins over start + transactions and becomes the anchor, so rows
+    before the start, or imported later but dated inside the checked span, leave
+    today's balance alone."""
+    with SessionLocal() as db:
+        acct = _account(db, account_type="current_account")
+        _snap(db, acct, date(2026, 10, 31), "1000.00")
+        _snap(db, acct, START, "800.00")
+        _txn(db, acct, date(2026, 10, 1), "-50.00")
+        _txn(db, acct, date(2026, 11, 15), "-25.00")
+        _txn(db, acct, date(2026, 12, 2), "-10.00")
+        db.commit()
+    assert _amount(client, acct) == Decimal("790.00")
+
+
+def test_last_entered_snapshot_wins_on_a_shared_date(client):
+    with SessionLocal() as db:
+        cash = _account(db)
+        _snap(db, cash, START, "100.00")
+        _snap(db, cash, START, "80.00")  # entered last, so it is the anchor
+        _snap(db, cash, date(2026, 11, 1), "500.00")  # entered later but for an earlier date
+        _txn(db, cash, DEC_1, "-5.00")
+        db.commit()
+    assert _amount(client, cash) == Decimal("75.00")
+
+
+def test_duplicates_and_rows_without_an_account_do_not_count(client):
+    with SessionLocal() as db:
+        cash = _account(db)
+        _snap(db, cash, START, "50.00")
+        _txn(db, cash, DEC_1, "-4.50")
+        _txn(db, cash, DEC_1, "-4.50", is_duplicate=True)
+        _txn(db, None, DEC_1, "-20.00")
+        db.commit()
+    assert _amount(client, cash) == Decimal("45.50")
+
+
+def test_archived_rows_and_transfers_count(client):
+    with SessionLocal() as db:
+        cash = _account(db)
+        _snap(db, cash, START, "50.00")
+        _txn(db, cash, DEC_1, "-4.50", archived_at=datetime(2027, 1, 1))
+        _txn(db, cash, date(2026, 12, 2), "100.00", is_transfer=True)
+        db.commit()
+    assert _amount(client, cash) == Decimal("145.50")
+
+
+def test_deleting_a_transaction_applies_at_once(client):
+    with SessionLocal() as db:
+        cash = _account(db)
+        _snap(db, cash, START, "50.00")
+        txn_id = _txn(db, cash, DEC_1, "-4.50").id
+        db.commit()
+    assert _amount(client, cash) == Decimal("45.50")
+    assert client.delete(f"/api/transactions/{txn_id}").status_code == 204
+    assert _amount(client, cash) == Decimal("50.00")
+
+
+def test_base_account_counts_foreign_rows_at_base_amount_and_flags_missing_rates(client):
+    with SessionLocal() as db:
+        cash = _account(db)
+        _snap(db, cash, START, "50.00")
+        _txn(db, cash, DEC_1, "-10.00", currency="EUR", base_amount="-8.50")
+        db.commit()
+    bal = _balance(client, cash)
+    assert Decimal(bal["amount"]) == Decimal("41.50")
+    assert bal["approximate"] is False
+    assert bal["incomplete"] is False
+
+    with SessionLocal() as db:
+        _txn(db, cash, date(2026, 12, 2), "-5.00", currency="USD")  # no rate yet
+        db.commit()
+    bal = _balance(client, cash)
+    assert Decimal(bal["amount"]) == Decimal("41.50")  # left out, not added 1:1
+    assert bal["incomplete"] is True
+
+
+def test_foreign_account_converts_other_rows_at_cached_rate_as_approximate(client):
+    with SessionLocal() as db:
+        fx_service.set_manual_rate(db, DEC_1, "GBP", "EUR", Decimal("0.85"))  # £0.85 per €1
+        euro = _account(db, name="Euro cash", currency="EUR")
+        _snap(db, euro, START, "100.00", currency="EUR")
+        _txn(db, euro, DEC_1, "-5.00", currency="EUR")
+        _txn(db, euro, DEC_1, "-8.50")  # GBP: €10.00 at the 1 Dec rate
+        db.commit()
+    bal = _balance(client, euro)
+    assert Decimal(bal["amount"]) == Decimal("85.00")
+    assert bal["approximate"] is True
+    assert bal["incomplete"] is False
+
+    with SessionLocal() as db:
+        _txn(db, euro, date(2026, 12, 3), "-1.00")  # GBP, but no rate cached for 3 Dec
+        db.commit()
+    bal = _balance(client, euro)
+    assert Decimal(bal["amount"]) == Decimal("85.00")
+    assert bal["incomplete"] is True
+
+
+def test_snapshot_only_savings_balance_is_unchanged(client):
+    aid = client.post("/api/savings/accounts", json={"name": "ISA"}).json()["id"]
+    for as_of, amount in (("2026-10-31", "1000"), ("2026-11-30", "1200")):
+        client.post(f"/api/savings/accounts/{aid}/balances", json={"as_of_date": as_of, "balance": amount})
+    savings = client.get("/api/savings/summary").json()["accounts"][0]
+    bal = _balance(client, aid)
+    assert Decimal(bal["amount"]) == Decimal(savings["latest_balance"]) == Decimal("1200")
+    assert bal["as_of"] == "2026-11-30"
+
+
+def test_private_account_balance_hidden_from_other_members(client):
+    client.get("/api/users/me")  # headerless: the local owner
+    _member(client, "ha-alice", "Alice")
+    bob = _member(client, "ha-bob", "Bob")
+    with SessionLocal() as db:
+        private = _account(db, name="Bob Cash", owner_user_id=bob, is_shared=False)
+        _snap(db, private, START, "50.00")
+        db.commit()
+    alice_sees = {a["id"] for a in client.get("/api/accounts", headers=_hdr("ha-alice", "Alice")).json()}
+    assert private not in alice_sees
+    assert _amount(client, private, _hdr("ha-bob", "Bob")) == Decimal("50.00")
+
+
+def test_savings_balances_hidden_from_a_member_blocked_from_savings(client):
+    """A member the owner blocked from the Savings page (#108) doesn't get savings
+    balances through Accounts either."""
+    client.get("/api/users/me")  # headerless: the local owner
+    alice = _member(client, "ha-alice", "Alice")
+    client.patch(f"/api/users/{alice}", json={"blocked_nav_keys": ["savings"]})
+    with SessionLocal() as db:
+        pot = _account(db, name="Pot", account_type="savings")
+        cash = _account(db)
+        _snap(db, pot, START, "50.00")
+        _snap(db, cash, START, "50.00")
+        db.commit()
+    hdr = _hdr("ha-alice", "Alice")
+    assert _balance(client, pot, hdr) is None
+    assert _amount(client, cash, hdr) == Decimal("50.00")
+    assert _amount(client, pot) == Decimal("50.00")  # the owner is never blocked
+
+
+def test_balance_on_a_past_date_starts_from_the_snapshot_on_or_before_it(db):
+    acct = _account(db, account_type="current_account")
+    _snap(db, acct, date(2026, 10, 31), "1000.00")
+    _snap(db, acct, START, "800.00")
+    _txn(db, acct, date(2026, 11, 10), "-30.00")
+    _txn(db, acct, date(2026, 12, 10), "-20.00")
+    db.commit()
+    account = db.get(Account, acct)
+
+    def on(day: date):
+        return balance_service.balances(db, [account], on=day).get(acct)
+
+    assert on(date(2026, 10, 30)) is None  # before the starting balance
+    assert on(date(2026, 11, 10)).amount == Decimal("970.00")
+    assert on(START).amount == Decimal("800.00")
+    assert on(date(2026, 12, 9)).amount == Decimal("800.00")
+    assert on(date(2026, 12, 31)).amount == Decimal("780.00")

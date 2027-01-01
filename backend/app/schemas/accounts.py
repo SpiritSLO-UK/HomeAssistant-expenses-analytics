@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+from datetime import date
+from decimal import Decimal
+
 from pydantic import BaseModel, Field
 
 # Account types the model documents (account.py).
@@ -9,6 +12,15 @@ ACCOUNT_TYPES = {
     "current_account", "debit_card", "credit_card", "savings", "loan", "mortgage",
     "cash", "investment", "pension", "other",
 }
+
+
+class AccountBalanceOut(BaseModel):
+    """A running balance worked out when read (GitHub #571), in the account's currency."""
+
+    amount: Decimal
+    as_of: date
+    approximate: bool  # some rows were converted at a cached FX rate
+    incomplete: bool  # some rows were left out for want of an FX rate
 
 
 class AccountOut(BaseModel):
@@ -23,6 +35,8 @@ class AccountOut(BaseModel):
     is_shared: bool
     is_private: bool  # owner set AND not shared → visible only to owner (+ admin)
     in_use: bool = False  # has referencing rows → can only be merged, not deleted
+    # None: not a balance type, or no balance snapshot yet (never an invented zero)
+    balance: AccountBalanceOut | None = None
 
 
 class AccountUpdate(BaseModel):

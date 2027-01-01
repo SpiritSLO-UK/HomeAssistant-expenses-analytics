@@ -8,6 +8,7 @@ can't PATCH → 404) an account that's private to someone else.
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Request
@@ -23,7 +24,7 @@ from app.schemas.accounts import (
     AccountOut,
     AccountUpdate,
 )
-from app.services import account_service, auth_service
+from app.services import account_service, auth_service, balance_service
 from app.services.auth_service import get_current_user
 
 router = APIRouter(prefix="/accounts", tags=["accounts"])
@@ -31,7 +32,13 @@ router = APIRouter(prefix="/accounts", tags=["accounts"])
 _ACCOUNT_NOT_FOUND = "Account not found"
 
 
-def _to_dict(account: Account, owner_names: dict[int, str], in_use: set[int] | None = None) -> dict:
+def _to_dict(
+    account: Account,
+    owner_names: dict[int, str],
+    in_use: set[int] | None = None,
+    balances: dict[int, balance_service.Balance] | None = None,
+) -> dict:
+    balance = (balances or {}).get(account.id)
     return {
         "id": account.id,
         "name": account.name,
@@ -44,11 +51,23 @@ def _to_dict(account: Account, owner_names: dict[int, str], in_use: set[int] | N
         "is_shared": account.is_shared,
         "is_private": account.owner_user_id is not None and not account.is_shared,
         "in_use": account.id in in_use if in_use is not None else False,
+        "balance": asdict(balance) if balance is not None else None,
     }
 
 
 def _owner_names(db: Session) -> dict[int, str]:
     return {u.id: u.display_name for u in db.scalars(select(User)).all()}
+
+
+def _savings_blocked(user: User) -> bool:
+    """Whether the owner blocked this member from the Savings page (#108). Savings
+    balances then stay hidden here too, rather than leaking through Accounts."""
+    return auth_service.BLOCKABLE_NAV["savings"] in auth_service.blocked_api_prefixes(user)
+
+
+def _balances(db: Session, user: User, accounts: list[Account]) -> dict[int, balance_service.Balance]:
+    blocked = _savings_blocked(user)
+    return balance_service.balances(db, [a for a in accounts if not (blocked and a.account_type == "savings")])
 
 
 @router.get("", response_model=list[AccountOut])
@@ -60,7 +79,8 @@ def list_accounts(request: Request, db: Annotated[Session, Depends(get_db)]) -> 
     accounts = list(db.scalars(stmt.order_by(Account.name)).all())
     owner_names = _owner_names(db)
     in_use = account_service.accounts_in_use(db)
-    return [_to_dict(a, owner_names, in_use) for a in accounts]
+    balances = _balances(db, get_current_user(request, db), accounts)
+    return [_to_dict(a, owner_names, in_use, balances) for a in accounts]
 
 
 @router.post("", response_model=AccountOut, responses={400: {"description": "Bad request"}})
@@ -130,7 +150,7 @@ def update_account(
         setattr(account, field, value)
     db.commit()
     db.refresh(account)
-    return _to_dict(account, _owner_names(db), account_service.accounts_in_use(db))
+    return _to_dict(account, _owner_names(db), account_service.accounts_in_use(db), _balances(db, user, [account]))
 
 
 @router.delete(
@@ -176,4 +196,4 @@ def merge_account(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     if target is None:
         raise HTTPException(status_code=404, detail=_ACCOUNT_NOT_FOUND)
-    return _to_dict(target, _owner_names(db), account_service.accounts_in_use(db))
+    return _to_dict(target, _owner_names(db), account_service.accounts_in_use(db), _balances(db, user, [target]))
