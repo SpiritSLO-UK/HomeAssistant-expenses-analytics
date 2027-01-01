@@ -93,8 +93,8 @@ proxy is actually in front; otherwise prefer option 1 or 3 above.
 ## Access control, MFA & multi-user (Stage 12)
 
 Identity is supplied by **Home Assistant ingress**, which sets
-`X-Remote-User-Id` / `-Name` / `-Display-Name` on every request after HA has
-authenticated the user. The app maps that to a `User` row. With no header
+`X-Remote-User-Id` / `-Name` / `-Display-Name` (and, from Supervisor 2026.10.4,
+`-Groups`) on every request after HA has authenticated the user. The app maps that to a `User` row. With no header
 (standalone/dev) it falls back to a single local owner, so single-user installs
 behave exactly as before.
 
@@ -104,8 +104,15 @@ behave exactly as before.
   A single `_auth_guard` middleware enforces: pending/disabled → 403, read-only
   roles → only safe (GET) methods, and user-management endpoints additionally
   require the `owner` role.
-- **New-user approval.** The first user ever seen becomes the owner; everyone
-  after appears **pending** with no data access until the owner approves them.
+- **New-user approval.** Any signed-in Home Assistant user can open the panel
+  (`panel_admin: false`), not only HA administrators, so this approval step is
+  what decides access. When Supervisor sends `X-Remote-User-Groups`, the owner
+  is the first HA administrator (`system-admin`) seen while there's no approved
+  owner, so a non-admin who opens it first stays pending. Without that header
+  (standalone, a Supervisor older than 2026.10.4, or an HA user in no group,
+  for whom Supervisor leaves it out) the first user ever seen becomes the owner,
+  as before. Everyone else appears **pending** with no data access until the
+  owner approves them.
 - **Last-owner guard.** The household's last active owner can't be demoted,
   disabled or deleted (you can never lock yourself out of administration).
 - **Optional MFA (TOTP).** Per user, off by default. When on, a 6-digit code is

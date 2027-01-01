@@ -59,9 +59,14 @@ Click **Open Web UI**. To also get a **Finance** entry in Home Assistant's
 app loads through ingress, so:
 
 - **Single sign-on** - you're signed in as your Home Assistant user automatically;
-  no separate login. The **first** person to open the add-on becomes the **owner**
-  (full admin). Anyone who opens it afterwards starts as a **pending member** with
-  no data access until the owner approves them under **Users**.
+  no separate login. The **first** Home Assistant administrator to open the add-on
+  becomes the **owner** (full admin). On a Supervisor older than 2026.10.4 it's the
+  first person to open it, whoever they are, so open it yourself before you turn
+  on "Show in sidebar".
+- **Who can open it** - any signed-in Home Assistant user, not only HA
+  administrators, and the sidebar entry shows for everyone. Anyone else who opens
+  it starts as a **pending member** and sees nothing until the owner approves them
+  under **Users**.
 - Everything is served under the ingress path; no port to expose.
 
 ## 5. MQTT sensors (optional)

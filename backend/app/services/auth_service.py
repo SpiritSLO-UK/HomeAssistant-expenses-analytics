@@ -8,8 +8,10 @@ so we fall back to a single ``"local"`` owner — behaviour identical to the old
 single-user app.
 
 Bootstrap rule: the **first** user ever seen becomes the ``owner`` and is
-auto-approved. Anyone who appears afterwards starts as a ``member`` with status
-``pending`` and has no data access until the owner approves them (#126).
+auto-approved. When Supervisor sends ``X-Remote-User-Groups``, it is instead the
+first HA administrator seen while there's no approved owner (#572). Anyone else
+starts as a ``member`` with status ``pending`` and has no data access until the
+owner approves them (#126).
 
 This module never trusts a client-supplied role — the role always comes from the
 stored row, keyed by the proxy-supplied identity (#74).
@@ -157,6 +159,10 @@ def clear_nav_layout(db: Session, *, user: User) -> None:
 HEADER_ID = "x-remote-user-id"
 HEADER_NAME = "x-remote-user-name"
 HEADER_DISPLAY = "x-remote-user-display-name"
+# Comma-separated HA group ids. Supervisor 2026.10.4+ sends it, folding in the
+# admin group for the HA owner, and leaves it out for a user in no group.
+HEADER_GROUPS = "x-remote-user-groups"
+HA_ADMIN_GROUP = "system-admin"
 
 # Per-device MFA session token (issued after a TOTP challenge, backlog #124).
 SESSION_HEADER = "x-hafi-session"
@@ -187,10 +193,29 @@ def _identity_from_request(request: Request) -> tuple[str, str]:
     return ext_id, (display or "Home Assistant user")
 
 
-def _create_user(db: Session, ext_id: str, display: str) -> User:
-    """Create the user for a new identity: first user → owner+approved (bootstrap),
-    later users → member+pending (#126)."""
-    is_first = db.scalar(select(func.count(User.id))) == 0
+def _groups_from_request(request: Request) -> set[str] | None:
+    """The HA group ids from ``X-Remote-User-Groups``, or ``None`` when there's no
+    header (standalone, an older Supervisor, an HA user in no group, or proxy
+    headers not trusted)."""
+    if not settings.trust_proxy_headers:
+        return None
+    raw = request.headers.get(HEADER_GROUPS)
+    if raw is None:
+        return None
+    return {group.strip() for group in raw.split(",") if group.strip()}
+
+
+def _create_user(db: Session, ext_id: str, display: str, groups: set[str] | None) -> User:
+    """Create the user for a new identity: the bootstrap owner (owner+approved) or a
+    member+pending (#126).
+
+    With no groups header the first user ever seen is the owner. With one, only an
+    HA administrator can be, and the first to arrive while there's no approved owner
+    takes it, so a non-admin who opens the panel first stays pending (#572)."""
+    if groups is None:
+        is_first = db.scalar(select(func.count(User.id))) == 0
+    else:
+        is_first = HA_ADMIN_GROUP in groups and approved_owner_count(db) == 0
     household = get_or_create_default_household(db)
     user = User(
         household_id=household.id,
@@ -225,7 +250,7 @@ def _touch_last_seen(user: User) -> None:
 def resolve_current_user(db: Session, request: Request) -> User:
     """Find or create the user for this request and refresh ``last_seen_at``.
 
-    First user → owner+approved (bootstrap). Later users → member+pending (#126).
+    A new identity is the bootstrap owner or member+pending (see ``_create_user``).
     The caller is responsible for committing the session.
     """
     ext_id, display = _identity_from_request(request)
@@ -239,7 +264,7 @@ def resolve_current_user(db: Session, request: Request) -> User:
         ).first()
 
     if user is None:
-        user = _create_user(db, ext_id, display)
+        user = _create_user(db, ext_id, display, _groups_from_request(request))
     else:
         _refresh_identity(user, ext_id, display)
 

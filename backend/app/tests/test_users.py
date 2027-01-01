@@ -7,6 +7,8 @@ which is why the rest of the test suite is unaffected.
 
 from __future__ import annotations
 
+from app.services import auth_service
+
 
 def _hdr(uid: str, name: str | None = None) -> dict[str, str]:
     return {"X-Remote-User-Id": uid, "X-Remote-User-Display-Name": name or uid}
@@ -114,6 +116,58 @@ def test_cannot_lock_yourself_out(client):
 
     # …but stepping down (handing over, then demoting yourself) is still allowed.
     assert client.patch(f"/api/users/{me['id']}", json={"role": "member"}).status_code == 200
+
+
+# --- first owner must be an HA admin when Supervisor sends the groups header (#572) ---
+
+
+def _groups(uid: str, groups: str) -> dict[str, str]:
+    return {**_hdr(uid), "X-Remote-User-Groups": groups}
+
+
+def test_groups_header_non_admin_first_stays_pending_then_admin_is_owner(client):
+    """Any HA user can reach the app, so a non-admin who opens it first on a fresh
+    install must not become the owner. The first HA admin still does."""
+    kid = client.get("/api/users/me", headers=_groups("ha-kid", "system-users")).json()
+    assert (kid["role"], kid["status"]) == ("member", "pending")
+
+    # A user in no HA group gets no groups header. Once anyone has been seen, they
+    # can't take ownership either.
+    guest = client.get("/api/users/me", headers=_hdr("ha-guest")).json()
+    assert (guest["role"], guest["status"]) == ("member", "pending")
+
+    admin_hdr = _groups("ha-admin", "system-admin")
+    admin = client.get("/api/users/me", headers=admin_hdr).json()
+    assert (admin["role"], admin["status"]) == ("owner", "approved")
+
+    users = {u["external_id"]: u for u in client.get("/api/users", headers=admin_hdr).json()}
+    assert users["ha-kid"]["status"] == "pending"
+    assert client.get("/api/transactions", headers=_hdr("ha-kid")).status_code == 403
+
+
+def test_no_groups_header_first_user_is_owner_as_before(client):
+    """Standalone, or Supervisor older than 2026.10.4: the first user ever seen is
+    the owner, exactly as before."""
+    first = client.get("/api/users/me", headers=_hdr("ha-first")).json()
+    assert (first["role"], first["status"]) == ("owner", "approved")
+    second = client.get("/api/users/me", headers=_hdr("ha-second")).json()
+    assert (second["role"], second["status"]) == ("member", "pending")
+
+
+def test_groups_header_adds_no_owner_to_an_existing_install(client):
+    """An install that already has an owner is unchanged: a newly seen HA admin is
+    pending like anyone else."""
+    client.get("/api/users/me")  # the existing owner
+    admin = client.get("/api/users/me", headers=_groups("ha-admin", "system-admin")).json()
+    assert (admin["role"], admin["status"]) == ("member", "pending")
+
+
+def test_groups_header_ignored_when_proxy_headers_not_trusted(client, monkeypatch):
+    """With proxy headers not trusted, a groups header can't keep the local user
+    from being the owner."""
+    monkeypatch.setattr(auth_service.settings, "trust_proxy_headers", False)
+    me = client.get("/api/users/me", headers=_groups("ha-x", "system-users")).json()
+    assert (me["role"], me["status"]) == ("owner", "approved")
 
 
 # --- /users/members roster access contract (CR-SEC-16) ---
