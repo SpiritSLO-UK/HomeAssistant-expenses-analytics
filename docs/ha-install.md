@@ -70,8 +70,11 @@ With `mqtt_enabled` on and a broker configured, the add-on publishes a **HA Fina
 Intelligence** device via MQTT discovery. Find it under **Settings → Devices &
 Services → MQTT**. Sensors include spend / income / net this month, review-queue
 count, uncategorised count, monthly subscriptions total, and one per budget /
-project. Use them in dashboards and automations like any other sensor. Publishing
-is off by default and best-effort - a broker problem never blocks the app.
+project. **Account balances** (one per account with a balance that isn't private)
+are off until you tick that group in the app under **Settings → Integrations →
+Published sensors**; a private account is never published. Use them in dashboards
+and automations like any other sensor. Publishing is off by default and
+best-effort - a broker problem never blocks the app.
 
 ## 6. Energy-cost offset (optional)
 

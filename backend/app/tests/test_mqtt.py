@@ -327,7 +327,8 @@ def test_sensors_endpoint_lists_groups_all_enabled_by_default(client):
     body = client.get("/api/mqtt/sensors").json()
     group_keys = {g["key"] for g in body["groups"]}
     assert {"core", "counts", "subscriptions"} <= group_keys
-    assert all(g["disabled"] is False for g in body["groups"])
+    # Except account balances, which are opt-in (GitHub #571).
+    assert all(g["disabled"] is (g["key"] == "balances") for g in body["groups"])
     assert body["sensors"] and all(s["enabled"] for s in body["sensors"])
     assert all(s["group"] in group_keys for s in body["sensors"])  # every sensor tagged
 

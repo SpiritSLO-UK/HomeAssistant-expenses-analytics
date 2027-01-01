@@ -157,7 +157,7 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   balances below: the latest snapshot plus any transactions dated after it (none,
   for a pot you only track by snapshots). The total, chart, sparkline, goals and
   forecast follow it, and the +/- control records a new snapshot from that figure.
-- **Account balances** *(in progress)* - current, debit-card,
+- **Account balances** - current, debit-card,
   cash, savings and "other" accounts get a running balance, worked out when it's
   read: the latest balance you entered plus every transaction dated after it
   (duplicates left out; archived rows and transfers counted). Nothing derived is
@@ -200,7 +200,11 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   merge re-points the transfers and same-date review items. A Curve row counts
   on the account its funding card is linked to, never on Curve itself, so a
   spend counts once whichever statement you import first; a row whose card
-  isn't linked yet counts nowhere until you link it.
+  isn't linked yet counts nowhere until you link it. Home Assistant can get one
+  balance sensor per account that isn't private: the "Account balances" group
+  under Settings → Integrations → Published sensors is off until you turn it
+  on, and a private account is never published (one made private later is
+  removed on the next publish).
 - **Investments & pensions** - track investment platforms and pensions: record a
   **value** from a statement (best for pensions, with a growth sparkline) or add
   **holdings** (units of a ticker with an average cost and a last price) to see
@@ -382,7 +386,9 @@ A quick look (on demo data) - the full tour is in **[docs/screenshots.md](docs/s
   matched receipt), and a **Business** page totals business spend + reclaimable VAT
   by category & month with a CSV export for claiming.
 - **Home Assistant sensors** - optional MQTT discovery publishes spend/income/net,
-  review count, per-budget progress, per-project totals and monthly subscriptions.
+  review count, per-budget progress, per-project totals and monthly subscriptions,
+  plus, once you turn the group on, one **account balance** per account that isn't
+  private.
 - **Privacy & safety** - strict local by default, redaction, backup/restore,
   encrypted backups, optional at-rest encryption, and tests that never touch live
   data. The container is hardened too: the app runs as a **non-root user**
