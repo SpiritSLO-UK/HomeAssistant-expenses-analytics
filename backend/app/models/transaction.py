@@ -67,6 +67,13 @@ class Transaction(Base, TimestampMixin):
 
     is_split: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_transfer: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    # The other account in a transfer between the household's own accounts (#571),
+    # such as Cash for an ATM withdrawal. The row counts on its own account and the
+    # opposite amount counts on this one, so there is no mirror row. Set only on a
+    # transfer: unmarking the transfer clears it.
+    transfer_account_id: Mapped[int | None] = mapped_column(
+        ForeignKey("accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     is_income: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     is_duplicate: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     # Business expense (vs personal) + the VAT portion in the txn's own currency

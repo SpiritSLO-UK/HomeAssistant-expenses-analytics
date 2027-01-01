@@ -337,10 +337,12 @@ def test_merge_private_into_shared_refused_then_allowed(db):
 
 def test_account_refs_cover_all_fks():
     """Fails if a new foreign key to ``accounts.id`` is added without extending
-    ``_ACCOUNT_REFS`` — otherwise a merge would orphan or CASCADE-drop those rows."""
-    covered = {model.__tablename__ for _label, model, _col in account_service._ACCOUNT_REFS}
+    ``_ACCOUNT_REFS`` — otherwise a merge would orphan or CASCADE-drop those rows.
+    Compares (table, column) pairs, so a second account column on a table that is
+    already listed (``transactions.transfer_account_id``) can't pass unnoticed."""
+    covered = {(model.__tablename__, col.key) for _label, model, col in account_service._ACCOUNT_REFS}
     referencing = {
-        table.name
+        (table.name, fk.parent.name)
         for table in Base.metadata.tables.values()
         for fk in table.foreign_keys
         if fk.column.table.name == "accounts" and fk.column.name == "id"
